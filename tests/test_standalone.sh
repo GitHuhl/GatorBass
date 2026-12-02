@@ -28,3 +28,18 @@ grep -q '^exciter=5$' "$dir/p.gbp"; check standalone/preset_text $? "the preset 
 [ $rc = 2 ]; check standalone/rejects_bad_set $? "an unknown --set key exited with $rc, expected 2"
 n=$("$app" --list-params | wc -l)
 [ "$n" -ge 30 ]; check standalone/list_params $? "--list-params printed $n lines"
+
+# Factory presets: each loads, and renders the demo audibly without clipping.
+presets="$(dirname "$0")/../presets"
+bad=""
+for f in "$presets"/*.gbpreset; do
+    "$app" --preset "$f" --render "$dir/f.wav" --seconds 2 2>/dev/null || { bad="$bad [$(basename "$f"): load]"; continue; }
+    python3 - "$dir/f.wav" <<'PY' || bad="$bad [$(basename "$f"): level]"
+import struct, sys, math
+d = open(sys.argv[1], 'rb').read()[44:]
+s = struct.unpack('<%df' % (len(d) // 4), d)
+peak = max(abs(x) for x in s)
+sys.exit(0 if all(math.isfinite(x) for x in s) and 0.02 < peak < 1.0 else 1)
+PY
+done
+[ -z "$bad" ] && ls "$presets"/*.gbpreset >/dev/null 2>&1; check standalone/factory_presets $? "problems:$bad"

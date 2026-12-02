@@ -459,6 +459,11 @@ static void tone_stage(GbInstrument *inst, float *out_l, float *out_r, int n) {
     }
 }
 
+bool gb_inst_key_sounding(const GbInstrument *inst, int key) {
+    for (int i = 0; i < GB_MAX_STRINGS; i++)
+        if (inst->s[i].note == key && !gb_string_is_silent(&inst->s[i].str)) return true;
+    return false;
+}
 static void process_block(GbInstrument *inst, float *out_l, float *out_r, int n);
 void gb_inst_process(GbInstrument *inst, float *out_l, float *out_r, int n) {
     for (int pos = 0; pos < n; pos += 512) // in pieces of at most 512 frames (the per-block scratch buffers)

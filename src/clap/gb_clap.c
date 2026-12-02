@@ -28,6 +28,11 @@ typedef struct {
     _Atomic float pending[GB_MAX_PARAMS];  // values to apply (state load)
     _Atomic bool pending_flag;
     bool active;
+    // CLAP notes the host started, so it can be told when each one ends (NOTE_END): the note id
+    // per key and channel, or -2 when none is open. Audio thread only.
+    int32_t note_id[16][128];
+    bool note_open[16][128];
+    int open_notes;
 } GbClap;
 
 static const char *const FEATURES[] = { CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEATURE_SYNTHESIZER,
@@ -66,6 +71,11 @@ static void handle_event(GbClap *g, const clap_event_header_t *h) {
     switch (h->type) {
         case CLAP_EVENT_NOTE_ON: {
             const clap_event_note_t *e = (const clap_event_note_t *)h;
+            if (e->key >= 0 && e->key < 128) {
+                int ch = e->channel >= 0 && e->channel < 16 ? e->channel : 0;
+                if (!g->note_open[ch][e->key]) g->open_notes++;
+                g->note_open[ch][e->key] = true; g->note_id[ch][e->key] = e->note_id;
+            }
             gb_inst_note_on_ch(inst, e->channel, e->key, (int)(e->velocity * 127.0 + 0.5) < 1 ? 1 : (int)(e->velocity * 127.0 + 0.5));
             break;
         }
@@ -118,6 +128,7 @@ static bool gb_start_processing(const clap_plugin_t *plugin) { (void)plugin; ret
 static void gb_stop_processing(const clap_plugin_t *plugin) { (void)plugin; }
 static void gb_reset(const clap_plugin_t *plugin) {
     GbClap *g = plugin->plugin_data;
+    memset(g->note_open, 0, sizeof(g->note_open)); g->open_notes = 0;
     gb_inst_set_sample_rate(g->inst, g->inst->sr);
 }
 
@@ -145,7 +156,21 @@ static clap_process_status gb_process(const clap_plugin_t *plugin, const clap_pr
         pos = next;
     }
     while (ev < nev) handle_event(g, in->get(in, ev++)); // events stamped at/after the block end
-    return CLAP_PROCESS_CONTINUE;
+
+    // Tell the host which of its notes have finished sounding (released and rung out, or moved
+    // to another key by legato), so it can end per-note modulation.
+    if (g->open_notes > 0 && process->out_events) {
+        for (int ch = 0; ch < 16; ch++)
+            for (int k = 0; k < 128; k++) {
+                if (!g->note_open[ch][k] || gb_inst_key_sounding(g->inst, k)) continue;
+                clap_event_note_t e = { { sizeof(e), frames ? frames - 1 : 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_END, 0 },
+                                        g->note_id[ch][k], 0, (int16_t)ch, (int16_t)k, 0.0 };
+                process->out_events->try_push(process->out_events, &e.header);
+                g->note_open[ch][k] = false; g->open_notes--;
+            }
+    }
+    // Strings and resonances ring out on their own; the host may stop calling once the output is quiet.
+    return CLAP_PROCESS_CONTINUE_IF_NOT_QUIET;
 }
 
 // --- audio-ports / note-ports ---

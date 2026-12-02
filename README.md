@@ -69,8 +69,35 @@ standalone and saved state. Groups:
   (Auto = lowest fret on a free string, or force 1-6), Play Mode (Poly: every string rings; Mono: one
   line), Legato (Hammer-on, Slide, Re-pluck), Hammer-on Tap, Slide Time, Bend Range, Tune, Volume.
 
+- **Tuning** -- Standard, Drop (lowest string down a whole step), Half Down, Whole Down, or
+  Custom (String 1-6: each string's open note). A retuned string behaves like the heavier or
+  lighter string it really is.
+- **Vibrato** -- Off, Sharp (like a fretting finger: the pitch only ever goes up from the note and
+  back, never below it) or Centered; Rate, Depth, Amount, Source (Mod Wheel by default, any CC or
+  Aftertouch, added to Amount live), Delay, Fade-in, Humanize.
+- **MIDI** -- MIDI Mode: Omni (the default: every channel plays the instrument) or Channel per
+  String, an opt-in mode for MIDI guitars and basses that send each string on its own channel
+  (with its own pitch bend and aftertouch); First String Channel and Channel Order.
+- **Articulation** -- Keyswitches (8 keys from Keyswitch Start, C0 by default, below a 5-string's
+  low B: Normal, Finger, Pick, Slap, Pop, Muted, Harmonic, Dead; they latch), Slap to Pop Velocity,
+  Ghost Note Velocity (notes at or below it are dead notes).
+- **Tone** -- the instrument's own controls: a passive Tone knob, and an Active Preamp with Bass
+  (80 Hz shelf), Mid (sweepable 200 Hz-2 kHz) and Treble (4 kHz shelf), +-15 dB. No amp or cabinet:
+  GatorBass is the DI bass; put your own amp after it.
+- **Noises** -- Fret Squeak (sliding and shifting along a wound string; far less on flatwounds),
+  Finger Noise (a fretting finger lifting off, a ringing string being stopped), Sympathetic (open
+  strings ringing along with the notes that share their partials).
+
 MIDI: notes, velocity, pitch bend, sustain pedal (CC 64), all sound/notes off (CC 120/123), any CC
-or channel aftertouch as the Mute Source.
+or channel aftertouch as the Mute or Vibrato Source. The standalone also connects MIDI devices
+plugged in while it runs. The plugin reports when each CLAP note has finished sounding (note end),
+so hosts can end per-note modulation.
+
+## Presets
+
+`presets/` holds factory presets as plain `key=value` files (`nix build` installs them to
+`share/gatorbass/presets`): `gatorbass --preset "presets/Slap Funk.gbpreset"`. In a plugin host,
+the same values are the plugin's saved state.
 
 ## Layout
 

@@ -26,7 +26,7 @@
         checkPhase = "make test";
         installPhase = if what == "clap"
           then "install -Dm755 gatorbass.clap $out/lib/clap/gatorbass.clap"
-          else "install -Dm755 gatorbass $out/bin/gatorbass";
+          else "install -Dm755 gatorbass $out/bin/gatorbass; mkdir -p $out/share/gatorbass && cp -r presets $out/share/gatorbass/";
         meta = { mainProgram = "gatorbass"; platforms = systems; };
       };
     in {

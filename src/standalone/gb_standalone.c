@@ -58,6 +58,19 @@ static void midi_drain(void) {
 }
 
 static snd_seq_t *g_seq;
+static int g_port;
+// Connects one source port to our input if it is a readable, exported MIDI port.
+static bool connect_source(int client, int port) {
+    if (client == snd_seq_client_id(g_seq) || client == SND_SEQ_CLIENT_SYSTEM) return false;
+    snd_seq_client_info_t *ci; snd_seq_port_info_t *pi;
+    snd_seq_client_info_alloca(&ci); snd_seq_port_info_alloca(&pi);
+    if (snd_seq_get_any_client_info(g_seq, client, ci) < 0 || snd_seq_get_any_port_info(g_seq, client, port, pi) < 0) return false;
+    unsigned int caps = snd_seq_port_info_get_capability(pi);
+    if (!(caps & SND_SEQ_PORT_CAP_READ) || !(caps & SND_SEQ_PORT_CAP_SUBS_READ) || (caps & SND_SEQ_PORT_CAP_NO_EXPORT)) return false;
+    if (snd_seq_connect_from(g_seq, g_port, client, port) != 0) return false;
+    fprintf(stderr, "[midi] connected %s:%s\n", snd_seq_client_info_get_name(ci), snd_seq_port_info_get_name(pi));
+    return true;
+}
 static void *midi_thread(void *arg) {
     (void)arg;
     while (!atomic_load(&g_quit)) {
@@ -75,6 +88,8 @@ static void *midi_thread(void *arg) {
             case SND_SEQ_EVENT_CONTROLLER: midi_push((MidiMsg){ (unsigned char)(0xB0 | (ev->data.control.channel & 15)), (unsigned char)ev->data.control.param, (unsigned char)ev->data.control.value }); break;
             case SND_SEQ_EVENT_PITCHBEND: { int v = ev->data.control.value + 8192; midi_push((MidiMsg){ (unsigned char)(0xE0 | (ev->data.control.channel & 15)), (unsigned char)(v & 0x7F), (unsigned char)((v >> 7) & 0x7F) }); break; }
             case SND_SEQ_EVENT_CHANPRESS: midi_push((MidiMsg){ (unsigned char)(0xD0 | (ev->data.control.channel & 15)), (unsigned char)ev->data.control.value, 0 }); break;
+            // Hot-plug: a keyboard plugged in (or a program started) while we run is connected too.
+            case SND_SEQ_EVENT_PORT_START: connect_source(ev->data.addr.client, ev->data.addr.port); break;
             default: break;
         }
     }
@@ -84,27 +99,23 @@ static void *midi_thread(void *arg) {
 static bool midi_open(void) {
     if (snd_seq_open(&g_seq, "default", SND_SEQ_OPEN_INPUT, 0) < 0) return false;
     snd_seq_set_client_name(g_seq, "GatorBass");
-    int port = snd_seq_create_simple_port(g_seq, "Input", SND_SEQ_PORT_CAP_WRITE | SND_SEQ_PORT_CAP_SUBS_WRITE,
-                                          SND_SEQ_PORT_TYPE_MIDI_GENERIC | SND_SEQ_PORT_TYPE_APPLICATION);
+    g_port = snd_seq_create_simple_port(g_seq, "Input", SND_SEQ_PORT_CAP_WRITE | SND_SEQ_PORT_CAP_SUBS_WRITE,
+                                        SND_SEQ_PORT_TYPE_MIDI_GENERIC | SND_SEQ_PORT_TYPE_APPLICATION);
+    if (g_port < 0) return false;
+    // Listen to the system announce port so sources that appear later are connected as well.
+    snd_seq_connect_from(g_seq, g_port, SND_SEQ_CLIENT_SYSTEM, SND_SEQ_PORT_SYSTEM_ANNOUNCE);
     // Connect every readable MIDI source (keyboards, controllers) present now.
     snd_seq_client_info_t *ci; snd_seq_port_info_t *pi;
     snd_seq_client_info_alloca(&ci); snd_seq_port_info_alloca(&pi);
     snd_seq_client_info_set_client(ci, -1);
-    int me = snd_seq_client_id(g_seq), connected = 0;
+    int connected = 0;
     while (snd_seq_query_next_client(g_seq, ci) >= 0) {
         int c = snd_seq_client_info_get_client(ci);
-        if (c == me || c == SND_SEQ_CLIENT_SYSTEM) continue;
         snd_seq_port_info_set_client(pi, c); snd_seq_port_info_set_port(pi, -1);
-        while (snd_seq_query_next_port(g_seq, pi) >= 0) {
-            unsigned int caps = snd_seq_port_info_get_capability(pi);
-            if (!(caps & SND_SEQ_PORT_CAP_READ) || !(caps & SND_SEQ_PORT_CAP_SUBS_READ) || (caps & SND_SEQ_PORT_CAP_NO_EXPORT)) continue;
-            if (snd_seq_connect_from(g_seq, port, c, snd_seq_port_info_get_port(pi)) == 0) {
-                fprintf(stderr, "[midi] connected %s:%s\n", snd_seq_client_info_get_name(ci), snd_seq_port_info_get_name(pi));
-                connected++;
-            }
-        }
+        while (snd_seq_query_next_port(g_seq, pi) >= 0)
+            if (connect_source(c, snd_seq_port_info_get_port(pi))) connected++;
     }
-    if (!connected) fprintf(stderr, "[midi] no MIDI sources found yet; connect one to \"GatorBass:Input\"\n");
+    if (!connected) fprintf(stderr, "[midi] no MIDI sources yet; any that appear will be connected (or connect one to \"GatorBass:Input\")\n");
     return true;
 }
 

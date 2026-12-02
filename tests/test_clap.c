@@ -18,7 +18,14 @@ static const clap_host_t HOST = { CLAP_VERSION_INIT, NULL, "gatorbass-tests", ""
 typedef struct { union { clap_event_header_t h; clap_event_note_t note; clap_event_midi_t midi; clap_event_param_value_t pv; } e[16]; uint32_t n; } EvList;
 static uint32_t ev_size(const clap_input_events_t *l) { return ((const EvList *)l->ctx)->n; }
 static const clap_event_header_t *ev_get(const clap_input_events_t *l, uint32_t i) { return &((const EvList *)l->ctx)->e[i].h; }
-static bool ev_push(const clap_output_events_t *l, const clap_event_header_t *e) { (void)l; (void)e; return true; }
+static int g_end_count, g_end_id = -99, g_end_block = -1, g_block;
+static bool ev_push(const clap_output_events_t *l, const clap_event_header_t *e) {
+    (void)l;
+    if (e->space_id == CLAP_CORE_EVENT_SPACE_ID && e->type == CLAP_EVENT_NOTE_END) {
+        g_end_count++; g_end_id = ((const clap_event_note_t *)e)->note_id; if (g_end_block < 0) g_end_block = g_block;
+    }
+    return true;
+}
 static void add_note(EvList *l, uint32_t time, uint16_t type, int key, double vel) {
     clap_event_note_t *e = &l->e[l->n++].note; memset(e, 0, sizeof *e);
     e->header = (clap_event_header_t){ sizeof *e, time, CLAP_CORE_EVENT_SPACE_ID, type, 0 };
@@ -59,6 +66,7 @@ static void render(const clap_plugin_t *p, int blocks, void (*events)(int b, EvL
         clap_input_events_t in = { &ev, ev_size, ev_get };
         clap_output_events_t oe = { NULL, ev_push };
         clap_process_t pr = { .steady_time = b * BS, .frames_count = BS, .audio_outputs = &out, .audio_outputs_count = 1, .in_events = &in, .out_events = &oe };
+        g_block = b;
         p->process(p, &pr);
     }
 }
@@ -67,6 +75,10 @@ static void ev_line(int b, EvList *l) {
     if (b == 20) add_midi(l, 7, 0x80, 28, 0);                                // MIDI note off
     if (b == 22) add_midi(l, 0, 0x90, 33, 100);                              // MIDI A1
     if (b == 30) add_param(l, 0, 30, 100.0);                                 // Palm Mute (id 30) to 100
+}
+static void ev_end(int b, EvList *l) {
+    if (b == 0) { add_note(l, 0, CLAP_EVENT_NOTE_ON, 40, 0.9); l->e[l->n - 1].note.note_id = 7; add_param(l, 0, 30, 100.0); }
+    if (b == 4) add_note(l, 0, CLAP_EVENT_NOTE_OFF, 40, 0.0);
 }
 static void ev_offset(int b, EvList *l) { if (b == 0) add_note(l, 300, CLAP_EVENT_NOTE_ON, 40, 0.9); }
 
@@ -112,6 +124,13 @@ int main(int argc, char **argv) {
     double mid = 0, late = 0; for (int i = 25 * BS; i < 29 * BS; i++) mid += g_l[i] * g_l[i]; for (int i = 52 * BS; i < 56 * BS; i++) late += g_l[i] * g_l[i];
     test_check(v == 100.0 && late < mid * 0.01, "clap/param_event", "Palm Mute reads %g after its event; level after %.1f dB", v, 10 * log10(late / mid + 1e-20));
     TestHash h; test_hash_init(&h); test_hash_bytes(&h, g_l, sizeof(float) * 60 * BS); test_hash_print(&h, "clap/render/line_44k");
+    p->stop_processing(p); p->deactivate(p);
+
+    // NOTE_END: the host is told once, with its note id, after the released note has rung out.
+    p->activate(p, SR, 1, BS); p->start_processing(p);
+    render(p, 1, NULL); g_end_count = 0; g_end_id = -99; g_end_block = -1; // ends left over from the last run
+    render(p, 160, ev_end);
+    test_check(g_end_count == 1 && g_end_id == 7 && g_end_block > 4, "clap/note_end", "%d NOTE_END events, note id %d, first in block %d (released in block 4)", g_end_count, g_end_id, g_end_block);
     p->stop_processing(p); p->deactivate(p);
 
     // Sample accuracy: a note at sample 300 of a block starts sounding exactly there.
