@@ -220,6 +220,44 @@ int main(void) {
         gb_inst_note_on(&g_inst, 15, 100);
         test_check(sound > 0.01 && gb_inst_articulation(&g_inst) == GB_ART_NORMAL, "instrument/artic/keyswitches_off", "rms %.4f, articulation %d", sound, gb_inst_articulation(&g_inst));
     }
+    // Tone stage: Tone 0 is darker (magnetic and displacement pickups); each preamp band moves
+    // its own frequency by about its gain; the preamp off changes nothing.
+    {
+        double hi[2][2]; // [pickup type][tone 100/0]: share of 1-4 kHz in the first 0.3 s
+        for (int pt = 0; pt < 2; pt++) for (int t = 0; t < 2; t++) {
+            fresh();
+            gb_param_set_key(&g_inst.p, "pickup_type", pt);
+            gb_param_set_key(&g_inst.p, "tone", t ? 0 : 100);
+            Ev ev[] = { {0.0, 0, 33, 110} };
+            run(ev, 1, 0.4);
+            double h = 0, lo = 0;
+            for (double f = 1000; f < 4000; f *= 1.05) h += mag_at(0.02, 0.3, f);
+            for (double f = 50; f < 300; f *= 1.05) lo += mag_at(0.02, 0.3, f);
+            hi[pt][t] = h / lo;
+        }
+        test_check(hi[0][1] < hi[0][0] * 0.5 && hi[1][1] < hi[1][0] * 0.5, "instrument/tone/passive",
+                   "1-4 kHz share, tone 100 -> 0: displacement %.4f -> %.4f, magnetic %.4f -> %.4f", hi[0][0], hi[0][1], hi[1][0], hi[1][1]);
+        // Each band against the flat preamp: A1 (55 Hz, under the 80 Hz bass shelf), its 9th
+        // partial (495 Hz, at the 500 Hz mid), its 91st (5 kHz, in the 4 kHz treble shelf).
+        double ref[3], got[3]; const char *keys[3] = { "eq_bass", "eq_mid", "eq_treble" }; double fr[3] = { 55.0, 495.0, 5005.0 };
+        for (int b = 0; b < 4; b++) {
+            fresh();
+            gb_param_set_key(&g_inst.p, "pickup_type", 0);
+            gb_param_set_key(&g_inst.p, "preamp", 1);
+            if (b > 0) gb_param_set_key(&g_inst.p, keys[b - 1], 12);
+            Ev ev[] = { {0.0, 0, 33, 110} };
+            run(ev, 1, 0.6);
+            for (int k = 0; k < 3; k++) { double m = mag_at(0.05, 0.5, fr[k]); if (b == 0) ref[k] = m; else if (k == b - 1) got[k] = m; }
+        }
+        double db[3]; for (int k = 0; k < 3; k++) db[k] = 20 * log10(got[k] / ref[k]);
+        test_check(db[0] > 8 && db[0] < 14 && db[1] > 8 && db[1] < 14 && db[2] > 8 && db[2] < 14, "instrument/tone/preamp_bands",
+                   "+12 dB bands measured: bass %+.1f dB at 55 Hz, mid %+.1f dB at 495 Hz, treble %+.1f dB at 5 kHz", db[0], db[1], db[2]);
+        // Preamp off: bit-identical to never touching the EQ controls.
+        fresh(); Ev ev[] = { {0.0, 0, 33, 110} }; run(ev, 1, 0.3);
+        static float ref_l[SR]; memcpy(ref_l, g_l, sizeof(float) * (SR * 3 / 10));
+        fresh(); gb_param_set_key(&g_inst.p, "eq_bass", 15); gb_param_set_key(&g_inst.p, "eq_treble", -15); run(ev, 1, 0.3);
+        test_check(memcmp(ref_l, g_l, sizeof(float) * (SR * 3 / 10)) == 0, "instrument/tone/preamp_off_bypasses", "the EQ controls changed the sound with the preamp off");
+    }
     // Poly: with A1 held, C2 (A string fret 3 when free) goes to the E string fret 8, and both
     // ring; a new note forced onto a ringing string replaces it.
     {

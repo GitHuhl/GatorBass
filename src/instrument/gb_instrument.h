@@ -49,6 +49,12 @@ typedef struct {
     float gain;                    // smoothed output gain
     float vib_amt_smooth;          // smoothed vibrato amount (0..1)
     int artic;                     // the current (latched) articulation, GbArticulation
+    // Tone stage state (after the strings are summed): a passive roll-off for displacement
+    // pickups, and the active preamp's three biquads, per channel.
+    float tone_lp[2];
+    float eq_c[3][5];              // b0 b1 b2 a1 a2 per band
+    float eq_z[3][2][2];           // [band][channel][state]
+    float eq_key[5];               // the settings the coefficients were made for
 } GbInstrument;
 
 // Sets up the strings at `sample_rate` with default parameters.

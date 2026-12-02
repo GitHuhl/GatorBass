@@ -50,6 +50,13 @@ typedef struct {
     float ks_base;        // MIDI note of the first keyswitch (Normal); default C0, below a 5-string's low B
     float pop_vel;        // 1-128: a Slap at or above this velocity becomes a Pop (128 = off)
     float ghost_vel;      // 0-127: notes at or below this velocity are dead (ghost) notes (0 = off)
+    // Tone (on the instrument itself)
+    float tone;           // 0-100: passive tone knob (100 = fully open)
+    float preamp;         // 0/1: active preamp in
+    float eq_bass;        // -15..15 dB, shelf at 80 Hz
+    float eq_mid;         // -15..15 dB, peak at eq_mid_freq
+    float eq_mid_freq;    // 200-2000 Hz
+    float eq_treble;      // -15..15 dB, shelf at 4 kHz
 } GbParams;
 
 typedef enum {

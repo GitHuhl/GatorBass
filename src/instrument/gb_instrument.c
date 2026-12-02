@@ -105,6 +105,13 @@ void gb_inst_init(GbInstrument *inst, float sample_rate) {
 // A string's sound for the note it plays: the shared controls, with its articulation on top.
 static void slot_params(const GbInstrument *inst, const GbStringSlot *s, GbStringParams *sp) {
     *sp = inst->p.str;
+    // Passive tone with magnetic pickups: the tone pot and capacitor load the pickup, pulling its
+    // resonant peak down and flattening it (the real interaction, not a separate filter).
+    float t = inst->p.tone / 100.0f;
+    if (t < 0.999f && sp->pickup_type >= 0.5f) {
+        sp->pickup_res *= 0.18f + 0.82f * t * t;
+        sp->pickup_q *= 0.2f + 0.8f * t;
+    }
     switch (s->artic) {
         case GB_ART_FINGER: sp->exciter = GB_EXC_PLUCK; break;
         case GB_ART_PICK:   sp->exciter = GB_EXC_PICK; break;
@@ -347,6 +354,58 @@ void gb_inst_cc(GbInstrument *inst, int cc, float v) {
 void gb_inst_pitch_bend(GbInstrument *inst, float bend) { inst->bend = bend < -1.0f ? -1.0f : (bend > 1.0f ? 1.0f : bend); }
 void gb_inst_pressure(GbInstrument *inst, float v) { inst->pressure = v; }
 
+// --- Tone stage (after the strings): passive roll-off for displacement pickups, active preamp ---
+static void biquad_shelf(float *c, float sr, float f, float gain_db, bool high) {
+    float A = powf(10.0f, gain_db / 40.0f), w = 2.0f * 3.14159265f * f / sr, cw = cosf(w), sw = sinf(w);
+    float al = sw / 2.0f * sqrtf(2.0f), sa = 2.0f * sqrtf(A) * al;
+    float b0, b1, b2, a0, a1, a2;
+    if (!high) {
+        b0 = A * ((A + 1) - (A - 1) * cw + sa); b1 = 2 * A * ((A - 1) - (A + 1) * cw); b2 = A * ((A + 1) - (A - 1) * cw - sa);
+        a0 = (A + 1) + (A - 1) * cw + sa; a1 = -2 * ((A - 1) + (A + 1) * cw); a2 = (A + 1) + (A - 1) * cw - sa;
+    } else {
+        b0 = A * ((A + 1) + (A - 1) * cw + sa); b1 = -2 * A * ((A - 1) + (A + 1) * cw); b2 = A * ((A + 1) + (A - 1) * cw - sa);
+        a0 = (A + 1) - (A - 1) * cw + sa; a1 = 2 * ((A - 1) - (A + 1) * cw); a2 = (A + 1) - (A - 1) * cw - sa;
+    }
+    c[0] = b0 / a0; c[1] = b1 / a0; c[2] = b2 / a0; c[3] = a1 / a0; c[4] = a2 / a0;
+}
+static void biquad_peak(float *c, float sr, float f, float gain_db, float q) {
+    float A = powf(10.0f, gain_db / 40.0f), w = 2.0f * 3.14159265f * f / sr, al = sinf(w) / (2.0f * q), cw = cosf(w);
+    float a0 = 1 + al / A;
+    c[0] = (1 + al * A) / a0; c[1] = -2 * cw / a0; c[2] = (1 - al * A) / a0; c[3] = -2 * cw / a0; c[4] = (1 - al / A) / a0;
+}
+static void tone_stage(GbInstrument *inst, float *out_l, float *out_r, int n) {
+    float *ch[2] = { out_l, out_r };
+    // Passive tone with a displacement pickup: a gentle roll-off (with magnetic pickups the tone
+    // knob works on the pickup's own resonance instead, in slot_params).
+    float t = inst->p.tone / 100.0f;
+    if (t < 0.999f && inst->p.str.pickup_type < 0.5f) {
+        float fc = 300.0f * powf(60.0f, t), k = 1.0f - expf(-2.0f * 3.14159265f * fc / inst->sr);
+        for (int c = 0; c < 2; c++) { float z = inst->tone_lp[c]; for (int i = 0; i < n; i++) { z += k * (ch[c][i] - z); ch[c][i] = z; } inst->tone_lp[c] = z; }
+    }
+    if (inst->p.preamp < 0.5f) return;
+    float key[5] = { inst->p.eq_bass, inst->p.eq_mid, inst->p.eq_mid_freq, inst->p.eq_treble, inst->sr };
+    if (memcmp(key, inst->eq_key, sizeof key) != 0) {
+        memcpy(inst->eq_key, key, sizeof key);
+        biquad_shelf(inst->eq_c[0], inst->sr, 80.0f, inst->p.eq_bass, false);
+        biquad_peak(inst->eq_c[1], inst->sr, inst->p.eq_mid_freq, inst->p.eq_mid, 0.8f);
+        biquad_shelf(inst->eq_c[2], inst->sr, 4000.0f, inst->p.eq_treble, true);
+    }
+    for (int b = 0; b < 3; b++) {
+        const float *q = inst->eq_c[b];
+        for (int c = 0; c < 2; c++) {
+            float z1 = inst->eq_z[b][c][0], z2 = inst->eq_z[b][c][1];
+            for (int i = 0; i < n; i++) { // transposed direct form II
+                float x = ch[c][i], y = q[0] * x + z1;
+                z1 = q[1] * x - q[3] * y + z2; z2 = q[2] * x - q[4] * y;
+                ch[c][i] = y;
+            }
+            if (fabsf(z1) < 1e-20f) z1 = 0.0f; // no denormals once the strings fall silent
+            if (fabsf(z2) < 1e-20f) z2 = 0.0f;
+            inst->eq_z[b][c][0] = z1; inst->eq_z[b][c][1] = z2;
+        }
+    }
+}
+
 void gb_inst_process(GbInstrument *inst, float *out_l, float *out_r, int n) {
     inst->nstrings = COUNT[set_of(inst)];
     // Live controls for this block.
@@ -423,6 +482,7 @@ void gb_inst_process(GbInstrument *inst, float *out_l, float *out_r, int n) {
         s->semis_sm = sm;
         if (k_last_vib_amt < vib_amt) k_last_vib_amt = vib_amt;
     }
+    tone_stage(inst, out_l, out_r, n);
     // The shared smoothers advance once per block regardless of how many strings sound.
     inst->vib_amt_smooth += (k_last_vib_amt - inst->vib_amt_smooth) * (1.0f - powf(1.0f - amt_k, (float)n));
     inst->gain += (target_gain - inst->gain) * (1.0f - powf(1.0f - gain_k, (float)n));

@@ -99,6 +99,12 @@ const GbParamInfo GB_PARAMS[] = {
     { 101, "ks_base",       "Keyswitch Start", "Articulation", 0, 120, 12, true, GB_FMT_NOTE, NULL, I(ks_base) },
     { 102, "pop_vel",       "Slap to Pop Velocity", "Articulation", 1, 128, 128, true, GB_FMT_NUMBER, NULL, I(pop_vel) },
     { 103, "ghost_vel",     "Ghost Note Velocity", "Articulation", 0, 127, 0, true, GB_FMT_NUMBER, NULL, I(ghost_vel) },
+    { 110, "tone",          "Tone",           "Tone", 0, 100, 100, false, GB_FMT_NUMBER, NULL, I(tone) },
+    { 111, "preamp",        "Active Preamp",  "Tone", 0, 1, 0, true, GB_FMT_CHOICE, OFF_ON, I(preamp) },
+    { 112, "eq_bass",       "Bass",           "Tone", -15, 15, 0, false, GB_FMT_DB, NULL, I(eq_bass) },
+    { 113, "eq_mid",        "Mid",            "Tone", -15, 15, 0, false, GB_FMT_DB, NULL, I(eq_mid) },
+    { 114, "eq_mid_freq",   "Mid Frequency",  "Tone", 200, 2000, 500, false, GB_FMT_HZ, NULL, I(eq_mid_freq) },
+    { 115, "eq_treble",     "Treble",         "Tone", -15, 15, 0, false, GB_FMT_DB, NULL, I(eq_treble) },
     { 92, "midi_order",     "Channel Order",  "MIDI", 0, 1, 1, true, GB_FMT_CHOICE, MIDI_ORDERS, I(midi_order) },
 };
 const int GB_PARAM_COUNT = (int)(sizeof GB_PARAMS / sizeof GB_PARAMS[0]);
