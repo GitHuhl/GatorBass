@@ -469,9 +469,34 @@ void gb_string_legato(GbString *s, const GbStringParams *sp, float hz, int veloc
     s->len_frac = len_frac;
     s->rel_mix = 0.0f; s->choked = false; s->silence = 0.0f;
     s->cache_valid = false; // the pitch jumped: redesign now, not up to 16 samples later
+    float d_old[2] = { s->pol[0].d_cur, s->pol[1].d_cur };
     update_coeffs(s, sp, hz);
     s->ctl_count = GB_CTL_INTERVAL;
-    if (event == 1 || event == 2) legato_event(s, sp, event, velocity);
+    if (event == 1 || event == 2) {
+        // The fret shortens (or a pull-off lengthens) the string at once. Cut to the new length,
+        // the loop would hold a piece of the old period whose two ends don't meet -- a seam that
+        // clicks every period, louder the bigger the jump. Instead the period in the loop is
+        // resampled to the new length: the string keeps the shape of its motion, at the new pitch.
+        for (int p = 0; p < (s->pol2_on ? 2 : 1); p++) {
+            GbStringPol *P = &s->pol[p];
+            float n0 = d_old[p], n1 = P->d_target;
+            if (n0 < 2.0f || n1 < 2.0f || fabsf(n0 / n1 - 1.0f) < 0.01f) continue;
+            int m = (int)n1; if (m > GB_LINE_LEN - 8) m = GB_LINE_LEN - 8;
+            float r = n0 / n1;
+            for (int a = 0; a < m; a++) {
+                float pos = (float)a * r; int i0 = (int)pos; float fr = pos - (float)i0;
+                float y0 = P->line[(s->w - 1 - i0) & GB_LINE_MASK], y1 = P->line[(s->w - 2 - i0) & GB_LINE_MASK];
+                s->scratch[a] = y0 + fr * (y1 - y0);
+            }
+            for (int a = 0; a < m; a++) P->line[(s->w - 1 - a) & GB_LINE_MASK] = s->scratch[a];
+        }
+        // The fret shortens the string at once: the pickups' read points (fractions of the
+        // length) jump with it. A velocity pickup must not hear that jump as motion.
+        for (int p = 0; p < 2; p++) s->pol[p].d_cur = s->pol[p].d_target;
+        s->half_len = 0.5f * s->pol[0].d_cur;
+        pickup_resync(s, sp);
+        legato_event(s, sp, event, velocity);
+    }
 }
 
 void gb_string_choke(GbString *s) {

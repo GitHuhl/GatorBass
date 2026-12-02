@@ -1,6 +1,6 @@
 # Expected fingerprints for tests/run_tests.sh. Regenerate with 'make test-golden' after an
 # intended change to the sound.
 clap/render/line_44k bb4d8be23c3d0623
-instrument/render/mono_line 078ff3655a653085
+instrument/render/mono_line d80ee4aa0185ad2c
 instrument/render/slap_octave 2bdea0cd1e7f5021
-standalone/render/demo f465d925b7cfc2c1
+standalone/render/demo c5150a630394ef33

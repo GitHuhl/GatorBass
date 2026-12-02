@@ -305,6 +305,26 @@ int main(void) {
                    "2-5 kHz during a slide: round %.4f, no squeak %.4f, flat %.4f", sq[0], sq[1], sq[2]);
         test_check(hj_db < -15 && hj_db > -60, "instrument/noise/shift_squeak", "squeak burst after a 5-fret hammer-on: %.1f dB relative to the note", hj_db);
     }
+    // Hammer-ons and pull-offs on one string, small jumps to two octaves: the attack is no louder
+    // than a fresh note's, and no sample-to-sample step stands out (the loop's content is resampled
+    // to the new length rather than cut, which left a seam that clicked every period).
+    {
+        int jumps[][2] = { {28, 33}, {28, 40}, {28, 52}, {52, 28} };
+        double worst_ratio = 0, worst_step = 0;
+        for (int j = 0; j < 4; j++) {
+            fresh();
+            gb_param_set_key(&g_inst.p, "string_pick", 1);
+            Ev ev[] = { {0.0, 0, jumps[j][0], 100}, {0.5, 0, jumps[j][1], 100} };
+            run(ev, 2, 1.0);
+            float pk = 0, later = 0, step = 0;
+            for (int i = (int)(0.5 * SR); i < (int)(0.53 * SR); i++) { if (fabsf(g_l[i]) > pk) pk = fabsf(g_l[i]); float d = fabsf(g_l[i] - g_l[i - 1]); if (d > step) step = d; }
+            for (int i = (int)(0.6 * SR); i < (int)(1.0 * SR); i++) if (fabsf(g_l[i]) > later) later = fabsf(g_l[i]);
+            if (pk / later > worst_ratio) worst_ratio = pk / later;
+            if (step / later > worst_step) worst_step = step / later;
+        }
+        test_check(worst_ratio < 1.6 && worst_step < 0.4, "instrument/legato/no_spike",
+                   "worst attack peak %.2fx the note's later peak, worst step %.2fx", worst_ratio, worst_step);
+    }
     // Sympathetic resonance: after a short A1 (on the open A string), the open E and D strings
     // ring on (shared partials); after a Bb1 far less does. Measured as the difference between
     // Sympathetic 100 and 0, after the note has been stopped.
