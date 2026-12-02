@@ -258,6 +258,53 @@ int main(void) {
         fresh(); gb_param_set_key(&g_inst.p, "eq_bass", 15); gb_param_set_key(&g_inst.p, "eq_treble", -15); run(ev, 1, 0.3);
         test_check(memcmp(ref_l, g_l, sizeof(float) * (SR * 3 / 10)) == 0, "instrument/tone/preamp_off_bypasses", "the EQ controls changed the sound with the preamp off");
     }
+    // Playing noises: a release thump after note-off; squeak during a slide on a roundwound
+    // (far less on a flatwound) and on a 5-fret hammer-on jump; all well below the note.
+    {
+        // Release: noise energy in the 15 ms after note-off, with Finger Noise 100 vs 0.
+        double rel[2];
+        for (int k = 0; k < 2; k++) {
+            fresh();
+            gb_param_set_key(&g_inst.p, "finger_noise", k ? 100 : 0);
+            Ev ev[] = { {0.0, 0, 33, 110}, {0.5, 1, 33, 0} };
+            run(ev, 2, 0.6);
+            static float keep[SR]; if (!k) memcpy(keep, g_l, sizeof(float) * SR * 6 / 10);
+            if (k) { double d = 0; for (int i = (int)(0.5 * SR); i < (int)(0.515 * SR); i++) d += (g_l[i] - keep[i]) * (g_l[i] - keep[i]); rel[1] = sqrt(d / (0.015 * SR)); }
+            rel[0] = rms(0.3, 0.1); // the note itself, for scale (same for both)
+        }
+        double rel_db = 20 * log10(rel[1] / rel[0]);
+        // Slide squeak: 2-5 kHz energy during a Mono slide (E2 -> A2 over ~300 ms), squeak 100 vs 0, round vs flat.
+        double sq[3]; // [round squeak 100, round squeak 0, flat squeak 100]
+        for (int k = 0; k < 3; k++) {
+            fresh();
+            gb_param_set_key(&g_inst.p, "legato_mode", GB_LEGATO_SLIDE);
+            gb_param_set_key(&g_inst.p, "slide_time", 300);
+            gb_param_set_key(&g_inst.p, "squeak", k == 1 ? 0 : 100);
+            if (k == 2) gb_param_set_key(&g_inst.p, "string_type", GB_STRTYPE_FLAT);
+            Ev ev[] = { {0.0, 0, 40, 100}, {0.3, 0, 45, 100} };
+            run(ev, 2, 0.7);
+            double e = 0; for (double f = 2000; f < 5000; f *= 1.03) e += mag_at(0.32, 0.15, f);
+            sq[k] = e;
+        }
+        // Hammer-on jump of 5 frets: the squeak burst is the difference between squeak 100 and 0.
+        double hj_db;
+        {
+            static float keep[SR];
+            for (int k = 0; k < 2; k++) {
+                fresh();
+                gb_param_set_key(&g_inst.p, "squeak", k ? 100 : 0);
+                Ev ev[] = { {0.0, 0, 40, 100}, {0.3, 0, 45, 100} };
+                run(ev, 2, 0.5);
+                if (!k) memcpy(keep, g_l, sizeof(float) * SR / 2);
+            }
+            double d = 0; for (int i = (int)(0.3 * SR); i < (int)(0.37 * SR); i++) d += (g_l[i] - keep[i]) * (g_l[i] - keep[i]);
+            hj_db = 20 * log10(sqrt(d / (0.07 * SR)) / rms(0.3, 0.07) + 1e-12);
+        }
+        test_check(rel_db < -20 && rel_db > -60, "instrument/noise/release", "release thump %.1f dB relative to the note", rel_db);
+        test_check(sq[0] > 3 * sq[1] && sq[2] < 0.5 * sq[0], "instrument/noise/slide_squeak",
+                   "2-5 kHz during a slide: round %.4f, no squeak %.4f, flat %.4f", sq[0], sq[1], sq[2]);
+        test_check(hj_db < -15 && hj_db > -60, "instrument/noise/shift_squeak", "squeak burst after a 5-fret hammer-on: %.1f dB relative to the note", hj_db);
+    }
     // Poly: with A1 held, C2 (A string fret 3 when free) goes to the E string fret 8, and both
     // ring; a new note forced onto a ringing string replaces it.
     {

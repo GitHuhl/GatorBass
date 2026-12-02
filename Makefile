@@ -14,7 +14,7 @@ PW_CFLAGS := -DGB_PIPEWIRE=1 $(shell pkg-config --cflags libpipewire-0.3)
 PW_LIBS := $(shell pkg-config --libs libpipewire-0.3)
 endif
 
-CORE_SRC := src/engine/gb_string.c src/instrument/gb_params.c src/instrument/gb_instrument.c
+CORE_SRC := src/engine/gb_string.c src/instrument/gb_params.c src/instrument/gb_instrument.c src/instrument/gb_noise.c
 CORE_HDR := $(wildcard src/engine/*.h src/instrument/*.h)
 
 .PHONY: all test test-golden clean

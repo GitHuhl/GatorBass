@@ -57,6 +57,9 @@ typedef struct {
     float eq_mid;         // -15..15 dB, peak at eq_mid_freq
     float eq_mid_freq;    // 200-2000 Hz
     float eq_treble;      // -15..15 dB, shelf at 4 kHz
+    // Playing noises
+    float squeak;         // 0-100: fret squeak (slides, position shifts on wound strings)
+    float finger_noise;   // 0-100: fretting finger lifting off, strings being stopped
 } GbParams;
 
 typedef enum {

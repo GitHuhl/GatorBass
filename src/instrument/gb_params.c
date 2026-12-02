@@ -105,6 +105,8 @@ const GbParamInfo GB_PARAMS[] = {
     { 113, "eq_mid",        "Mid",            "Tone", -15, 15, 0, false, GB_FMT_DB, NULL, I(eq_mid) },
     { 114, "eq_mid_freq",   "Mid Frequency",  "Tone", 200, 2000, 500, false, GB_FMT_HZ, NULL, I(eq_mid_freq) },
     { 115, "eq_treble",     "Treble",         "Tone", -15, 15, 0, false, GB_FMT_DB, NULL, I(eq_treble) },
+    { 120, "squeak",        "Fret Squeak",    "Noises", 0, 100, 35, false, GB_FMT_NUMBER, NULL, I(squeak) },
+    { 121, "finger_noise",  "Finger Noise",   "Noises", 0, 100, 35, false, GB_FMT_NUMBER, NULL, I(finger_noise) },
     { 92, "midi_order",     "Channel Order",  "MIDI", 0, 1, 1, true, GB_FMT_CHOICE, MIDI_ORDERS, I(midi_order) },
 };
 const int GB_PARAM_COUNT = (int)(sizeof GB_PARAMS / sizeof GB_PARAMS[0]);

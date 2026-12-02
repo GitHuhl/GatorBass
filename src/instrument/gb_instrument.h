@@ -9,6 +9,7 @@
 
 #include "engine/gb_string.h"
 #include "instrument/gb_params.h"
+#include "instrument/gb_noise.h"
 
 #define GB_MAX_STRINGS 6
 #define GB_MAX_HELD 16
@@ -49,6 +50,7 @@ typedef struct {
     float gain;                    // smoothed output gain
     float vib_amt_smooth;          // smoothed vibrato amount (0..1)
     int artic;                     // the current (latched) articulation, GbArticulation
+    GbNoise noise;                 // squeaks, finger and stop noises
     // Tone stage state (after the strings are summed): a passive roll-off for displacement
     // pickups, and the active preamp's three biquads, per channel.
     float tone_lp[2];

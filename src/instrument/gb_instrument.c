@@ -92,6 +92,20 @@ void gb_inst_set_sample_rate(GbInstrument *inst, float sample_rate) {
         inst->s[i].rng = 0x51ED2701u * (unsigned int)(i + 1);
     }
     inst->nheld = 0; inst->mono_string = -1;
+    gb_noise_init(&inst->noise, sample_rate);
+}
+
+// How much a string squeaks under a sliding finger: a roundwound's ridges the most, a flatwound's
+// smooth ribbon hardly at all.
+static float squeak_amt(const GbInstrument *inst) {
+    static const float TYPE[GB_STRTYPE_COUNT] = { 1.0f, 0.45f, 0.15f, 0.3f };
+    int t = (int)lroundf(inst->p.str.string_type);
+    return inst->p.squeak / 100.0f * TYPE[t < 0 ? 0 : (t >= GB_STRTYPE_COUNT ? 0 : t)];
+}
+static void finger_lift(GbInstrument *inst, const GbStringSlot *s, int type) {
+    if (gb_string_is_silent(&s->str)) return;
+    float v = (float)s->velocity / 127.0f;
+    gb_noise_thump(&inst->noise, type, inst->p.finger_noise / 100.0f * (0.4f + 0.6f * v));
 }
 
 void gb_inst_init(GbInstrument *inst, float sample_rate) {
@@ -187,6 +201,7 @@ static void pluck_at(GbInstrument *inst, int str, int note, int velocity, int ar
 static void stop_other_strings(GbInstrument *inst, int keep) {
     for (int i = 0; i < GB_MAX_STRINGS; i++) {
         if (i == keep) continue;
+        if (!gb_string_is_silent(&inst->s[i].str) && !inst->s[i].str.choked) finger_lift(inst, &inst->s[i], 3);
         inst->s[i].key_down = false; inst->s[i].sustained = false;
         gb_string_choke(&inst->s[i].str);
     }
@@ -198,6 +213,10 @@ static void legato_to(GbInstrument *inst, int str, int note, int velocity) {
     int mode = (int)lroundf(inst->p.legato_mode);
     int from = s->note;
     s->note = note; s->key_down = true; s->sustained = false;
+    // A jump of a few frets drags the fingertip along the winding (a slide squeaks all the way, in
+    // gb_inst_process).
+    int jump = note > from ? note - from : from - note;
+    if (mode != GB_LEGATO_SLIDE && jump >= 4) gb_noise_squeak(&inst->noise, (float)jump, squeak_amt(inst));
     if (mode == GB_LEGATO_REPLUCK) { pluck(inst, str, note, velocity); return; }
     s->hz_target = note_hz(note);
     GbStringParams sp; slot_params(inst, s, &sp);
@@ -230,6 +249,8 @@ static void held_remove(GbInstrument *inst, int note) {
     }
 }
 
+static void release_slot(GbInstrument *inst, GbStringSlot *s);
+
 // Channel per String: which string a MIDI channel (0-15) plays, or -1 for none.
 static int channel_string(const GbInstrument *inst, int channel) {
     if ((int)lroundf(inst->p.midi_mode) != GB_MIDI_PER_STRING || channel < 0) return -1;
@@ -251,10 +272,7 @@ void gb_inst_note_off_ch(GbInstrument *inst, int channel, int note) {
     if (!per_string(inst)) { gb_inst_note_off(inst, note); return; }
     if (keyswitch(inst, note, false)) return;
     int str = channel_string(inst, channel);
-    if (str >= 0 && inst->s[str].note == note && inst->s[str].key_down) {
-        inst->s[str].key_down = false;
-        inst->s[str].sustained = inst->sustain;
-    }
+    if (str >= 0 && inst->s[str].note == note && inst->s[str].key_down) release_slot(inst, &inst->s[str]);
 }
 
 void gb_inst_midi(GbInstrument *inst, unsigned char status, unsigned char d1, unsigned char d2) {
@@ -305,6 +323,7 @@ void gb_inst_note_on(GbInstrument *inst, int note, int velocity) {
 static void release_slot(GbInstrument *inst, GbStringSlot *s) {
     s->key_down = false;
     s->sustained = inst->sustain;
+    if (!s->sustained) finger_lift(inst, s, 2);
 }
 
 void gb_inst_note_off(GbInstrument *inst, int note) {
@@ -428,6 +447,7 @@ void gb_inst_process(GbInstrument *inst, float *out_l, float *out_r, int n) {
     float dt = 1.0f / inst->sr;
     float vdelay = inst->p.vib_delay * 0.001f, vfade = inst->p.vib_fade * 0.001f;
     float human = inst->p.vib_humanize / 100.0f;
+    float sq_amt = squeak_amt(inst);
     float k_last_vib_amt = 0.0f; // the vibrato amount (largest over the sounding strings) the shared smoother follows
     { // with nothing sounding the smoother still has to follow the controls
         float press = inst->pressure;
@@ -470,8 +490,12 @@ void gb_inst_process(GbInstrument *inst, float *out_l, float *out_r, int n) {
             }
             float pitch_mult = exp2f(sm * (1.0f / 12.0f) + cents * (1.0f / 1200.0f));
             if (s->hz != s->hz_target) {
+                float before = s->hz;
                 s->hz *= powf(s->hz_target / s->hz, slide_k); // glide in pitch (log) space
                 if (fabsf(s->hz / s->hz_target - 1.0f) < 1e-5f) s->hz = s->hz_target;
+                float speed = fabsf(log2f(s->hz / before)) * 12.0f * inst->sr; // semitones per second
+                float sq = gb_noise_slide(&inst->noise, i, speed, sq_amt);
+                out_l[k] += sq * g; out_r[k] += sq * g;
             }
             if (s->harm_left > 0 && --s->harm_left == 0) slot_params(inst, s, &sp); // the finger lifts
             float l, r;
@@ -481,6 +505,15 @@ void gb_inst_process(GbInstrument *inst, float *out_l, float *out_r, int n) {
         }
         s->semis_sm = sm;
         if (k_last_vib_amt < vib_amt) k_last_vib_amt = vib_amt;
+    }
+    { // the event noises, at the output gain (heard through the pickups, so before the tone stage)
+        float tmp_l[512], tmp_r[512];
+        for (int pos = 0; pos < n; pos += 512) {
+            int m = n - pos < 512 ? n - pos : 512;
+            memset(tmp_l, 0, sizeof(float) * (size_t)m); memset(tmp_r, 0, sizeof(float) * (size_t)m);
+            gb_noise_process(&inst->noise, tmp_l, tmp_r, m);
+            for (int k = 0; k < m; k++) { out_l[pos + k] += tmp_l[k] * inst->gain; out_r[pos + k] += tmp_r[k] * inst->gain; }
+        }
     }
     tone_stage(inst, out_l, out_r, n);
     // The shared smoothers advance once per block regardless of how many strings sound.
