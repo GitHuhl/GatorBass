@@ -203,8 +203,10 @@ void gb_inst_pressure(GbInstrument *inst, float v) { inst->pressure = v; }
 void gb_inst_process(GbInstrument *inst, float *out_l, float *out_r, int n) {
     inst->nstrings = COUNT[set_of(inst)];
     // Live controls for this block.
+    // Bend and Tune reach the strings smoothed (~3 ms), so a stream of MIDI bend messages -- each
+    // one a small step -- bends the strings without zipper noise.
     float semis = inst->bend * inst->p.bend_range + inst->p.tune / 100.0f;
-    float pitch_mult = exp2f(semis / 12.0f);
+    float bend_k = 1.0f - expf(-1.0f / (0.003f * inst->sr));
     int src = (int)lroundf(inst->p.mute_src);
     float mute_ext = (src >= 0 && src < 128) ? inst->cc[src] : (src == 128 ? inst->pressure : 0.0f);
     float slide_k = 1.0f - expf(-3.0f / (fmaxf(inst->p.slide_time, 1.0f) * 0.001f * inst->sr));
@@ -215,8 +217,10 @@ void gb_inst_process(GbInstrument *inst, float *out_l, float *out_r, int n) {
         GbStringSlot *s = &inst->s[i];
         if (gb_string_is_silent(&s->str)) continue;
         bool released = !s->key_down && !s->sustained;
-        float g = inst->gain;
+        float g = inst->gain, sm = inst->semis_smooth;
         for (int k = 0; k < n; k++) {
+            sm += (semis - sm) * bend_k;
+            float pitch_mult = exp2f(sm * (1.0f / 12.0f));
             if (s->hz != s->hz_target) {
                 s->hz *= powf(s->hz_target / s->hz, slide_k); // glide in pitch (log) space
                 if (fabsf(s->hz / s->hz_target - 1.0f) < 1e-5f) s->hz = s->hz_target;
@@ -227,6 +231,7 @@ void gb_inst_process(GbInstrument *inst, float *out_l, float *out_r, int n) {
             out_l[k] += l * g; out_r[k] += r * g;
         }
     }
-    // The gain smoother advances once per block regardless of how many strings sound.
+    // The smoothers advance once per block regardless of how many strings sound.
+    inst->semis_smooth += (semis - inst->semis_smooth) * (1.0f - powf(1.0f - bend_k, (float)n));
     inst->gain += (target_gain - inst->gain) * (1.0f - powf(1.0f - gain_k, (float)n));
 }

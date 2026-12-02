@@ -36,6 +36,7 @@ typedef struct {
     float pressure;                // channel aftertouch 0..1
     bool sustain;
     float gain;                    // smoothed output gain
+    float semis_smooth;            // smoothed bend + tune (semitones)
 } GbInstrument;
 
 // Sets up the strings at `sample_rate` with default parameters.

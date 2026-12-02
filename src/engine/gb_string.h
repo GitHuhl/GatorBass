@@ -67,9 +67,10 @@ void gb_string_default_params(GbStringParams *sp);
 
 typedef struct {
     float line[GB_LINE_LEN];      // the loop: one round trip nut -> bridge -> nut
-    int ni;                       // integer part of the loop delay (samples)
-    int ni_old; float ni_xf;      // when ni changes mid-note, the read crossfades from ni_old
-    float frac_eta, frac_x1, frac_y1;                                    // fractional-delay allpass
+    float d_cur, d_target;        // the loop's line delay (samples, fractional), recomputed every sample
+    float d_offset;               // the loss + stiffness filters' delay at the fundamental (control rate)
+    float pitch_k;                // fundamental / requested hz: tension modulation and detune (control rate)
+    int ni;                       // floor(d_target): the usable length for positions along the string
     float disp_c, disp_x1[GB_DISP_STAGES], disp_y1[GB_DISP_STAGES];      // stiffness allpasses
     float loss_g, loss_a, loss_y1;                                       // frequency-dependent loss
 } GbStringPol;
@@ -83,6 +84,7 @@ typedef struct {
     bool pol2_on;
     float half_len;               // loop delay / 2 (samples): positions along the string map to ages
     float f0;                     // current fundamental (Hz), after tension modulation
+    float tension_mult;           // pitch factor from tension modulation (control rate)
     float rot_c, rot_s;           // polarization coupling rotation
     bool cache_valid; float cache_f, cache_rel; GbStringParams cache_sp; // last design inputs
     int ctl_count;                // samples until the next coefficient update

@@ -143,6 +143,43 @@ static void check_rate_consistency(void) {
 
 static void check_instrument_features(void) {
     g_sr = 48000.0f;
+    // Release without a squeak: releasing a low note (where it was worst) must not swing the
+    // loop length -- it once moved ~150 samples on an E1 as the damper came in.
+    {
+        GbStringParams sp; gb_string_default_params(&sp);
+        double worst = 0, worst_hz = 0;
+        const double notes[] = { 41.2, 55.0, 110.0 };
+        for (int k = 0; k < 3; k++) {
+            gb_string_init(&g_s, g_sr, 1);
+            gb_string_note_on(&g_s, &sp, (float)notes[k], 100, 1.0f, 0.5f);
+            float lo = 1e9f, hi = 0.0f;
+            for (int i = 0; i < S(1.0); i++) {
+                float l, r; gb_string_process(&g_s, &sp, (float)notes[k], i >= S(0.5), 0.0f, &l, &r);
+                if (i >= S(0.5)) { float d = g_s.pol[0].d_cur; if (d < lo) lo = d; if (d > hi) hi = d; }
+            }
+            if (hi - lo > worst) { worst = hi - lo; worst_hz = notes[k]; }
+        }
+        test_check(worst < 5.0, "string/release_keeps_length", "the loop length moved %.1f samples during the release of the %.1f Hz note", worst, worst_hz);
+    }
+    // Pitch bend without crunch: a +-2 semitone, 2 Hz bend makes no more clicks (largest second
+    // difference) than the unbent note beyond what the higher pitch itself explains.
+    {
+        GbStringParams sp; gb_string_default_params(&sp);
+        double clicks[2];
+        for (int bend = 0; bend < 2; bend++) {
+            gb_string_init(&g_s, g_sr, 1);
+            gb_string_note_on(&g_s, &sp, 55.0f, 100, 1.0f, 0.5f);
+            double m = 0; float p1 = 0, p2 = 0;
+            for (int i = 0; i < S(1.0); i++) {
+                float l, r; double f = 55.0 * (bend ? pow(2.0, 2.0 * sin(2 * M_PI * 2.0 * i / g_sr) / 12.0) : 1.0);
+                float y = gb_string_process(&g_s, &sp, (float)f, false, 0.0f, &l, &r);
+                if (i > S(0.3)) { double d2 = fabs(y - 2 * p1 + p2); if (d2 > m) m = d2; }
+                p2 = p1; p1 = y;
+            }
+            clicks[bend] = m;
+        }
+        test_check(clicks[1] < clicks[0] * 1.6, "string/bend_smooth", "largest 2nd difference %.5f bent vs %.5f unbent", clicks[1], clicks[0]);
+    }
     // String materials: flatwound loses its highs far faster; a dead string sustains less.
     {
         double hl[2], t60[2];

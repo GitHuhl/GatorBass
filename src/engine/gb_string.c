@@ -108,7 +108,8 @@ static void update_coeffs(GbString *s, const GbStringParams *sp, float hz) {
     // Tension modulation: a string vibrating hard is stretched, so it plays sharp, and settles
     // back to pitch as it decays.
     // At 100 a hard pluck starts ~25 cents sharp; the default (15) a few cents.
-    f *= 1.0f + fminf(0.025f, (sp->nonlinear / 100.0f) * 0.4f * s->energy);
+    s->tension_mult = 1.0f + fminf(0.025f, (sp->nonlinear / 100.0f) * 0.4f * s->energy);
+    f *= s->tension_mult;
     // Redesign only when something audible moved: pitch by more than ~0.3 cent, the release
     // crossfade, or any control.
     if (s->cache_valid && fabsf(f / s->cache_f - 1.0f) < 0.0002f && fabsf(s->rel_mix - s->cache_rel) < 0.002f
@@ -129,15 +130,19 @@ static void update_coeffs(GbString *s, const GbStringParams *sp, float hz) {
               * TYPE_DECAY[stype] * (1.0f - 0.5f * age);
     float tr = clampf(sp->release, 0.01f, 10.0f);
     if (tr > t60) tr = t60; // releasing never makes the string ring longer
+    // Releasing only turns the loop's gain down (Td stays the held design): changing the loss
+    // filter's coefficient would also change its delay, and on a low note that swung the loop
+    // length by tens of samples while the note faded -- a squeak. The damper's darkening is a
+    // touch near the bridge instead (gb_string_process), which never changes the loop length.
+    float Td = t60;
     float T = expf(logf(t60) + (logf(tr) - logf(t60)) * s->rel_mix);
 
     // Damping: how much shorter the decay is 8 partials up than at the fundamental (0 = same,
-    // 100 = 1/30th). The damper (release) also mutes highs first.
+    // 100 = 1/30th).
     float d = clamp01(sp->damping / 100.0f);
     d += (1.0f - d) * TYPE_DAMP[stype];
     d += (1.0f - d) * 0.5f * age;
     if (s->gauge >= 0.0f) d += (1.0f - d) * 0.25f * s->gauge; // thicker strings lose their highs faster
-    d += (1.0f - d) * 0.5f * s->rel_mix;
     float hi_ratio = 1.0f - 0.967f * powf(d, 0.8f);
     // Stiffness -> inharmonicity B (partial n sounds at n*f0*sqrt(1 + B n^2); a piano's bass
     // strings are around 1e-4, a stiff treble wire 1e-2), realized by designing the dispersion
@@ -171,7 +176,8 @@ static void update_coeffs(GbString *s, const GbStringParams *sp, float hz) {
     for (int p = 0; p < (pol2 ? 2 : 1); p++) {
         GbStringPol *P = &s->pol[p];
         float fp = p ? f * exp2f(clampf(sp->pol_detune, 0.0f, 20.0f) / 1200.0f) : f;
-        float Tp = p ? T * 0.85f : T;
+        float Tp = p ? Td * 0.85f : Td;     // the loss filter's shape: from the held decay
+        float Tg = p ? T * 0.85f : T;       // its gain: the held or released decay
         float w = 2.0f * (float)M_PI * fp / s->sr;
         // The loss filter is applied once per period, so it is designed per note: its gain at the
         // fundamental gives exactly Tp, and its gain 8 partials up (or near Nyquist) gives
@@ -190,32 +196,23 @@ static void update_coeffs(GbString *s, const GbStringParams *sp, float hz) {
         }
         float h_w = (1.0f - ap) / sqrtf(1.0f - 2.0f * ap * cosf(w) + ap * ap);
         P->loss_a = ap;
-        P->loss_g = fminf(0.99999f, g0 / h_w); // DC gain; with (1-a) below, gain at the fundamental is g0
+        float g_now = powf(10.0f, -3.0f / (Tg * fp));
+        P->loss_g = fminf(0.99999f, g_now / h_w); // DC gain; with (1-a) below, gain at the fundamental is g_now
         float d_loss = atan2f(ap * sinf(w), 1.0f - ap * cosf(w)) / w;
         P->disp_c = c;
         float d_disp = (c != 0.0f) ? (float)GB_DISP_STAGES * allpass_phase_delay(c, w) : 0.0f;
-        float rest = s->sr / fp - d_loss - d_disp;
-        int ni = (int)floorf(rest - 0.5f);
-        if (ni < 4) ni = 4;
-        if (ni > GB_LINE_LEN - 8) ni = GB_LINE_LEN - 8;
-        float delta = clampf(rest - (float)ni, 0.1f, 1.9f);
-        // Thiran's first-order allpass is exact only at DC; two corrections make its delay exact
-        // at the fundamental, where tuning is heard.
-        float target = delta, dd = delta;
-        for (int it = 0; it < 2; it++) {
-            float eta = clampf((1.0f - dd) / (1.0f + dd), -0.95f, 0.95f);
-            dd += target - allpass_phase_delay(eta, w);
-            dd = clampf(dd, 0.05f, 1.95f);
-        }
-        P->frac_eta = clampf((1.0f - dd) / (1.0f + dd), -0.95f, 0.95f);
-        // A whole-sample change of the loop length (Damping, Mute or Release moved the loss
-        // filter's delay, or a bend crossed a sample) would jump the read point -- a click.
-        // Crossfade the read from the old length to the new one instead.
-        if (P->ni != 0 && ni != P->ni) { P->ni_old = P->ni; P->ni_xf = 0.0f; }
-        else if (P->ni == 0) P->ni_xf = 1.0f;
-        P->ni = ni;
+        // The rest of the period is the line's own delay, read with cubic (Lagrange)
+        // interpolation at a fractional position recomputed every sample from the pitch asked for
+        // (gb_string_process), so bends, vibrato and slides move the loop length smoothly and
+        // never in steps. Here, at control rate: the filters' delay and the pitch factor.
+        P->d_offset = d_loss + d_disp;
+        P->pitch_k = fp / fmaxf(hz, 1.0f);
+        float target = clampf(s->sr / fp - P->d_offset, 2.0f, (float)(GB_LINE_LEN - 8));
+        P->d_target = target;
+        if (P->d_cur <= 0.0f) P->d_cur = target; // first design
+        P->ni = (int)target;
     }
-    s->half_len = 0.5f * (float)s->pol[0].ni;
+    s->half_len = 0.5f * s->pol[0].d_target;
     // Coupling is a rate, not a per-period amount: energy moves between the two polarizations at
     // up to 0.6 Hz (Coupling 100), the same at every pitch. Applied once per period, so the angle
     // per pass scales with the period. (Per-period rotation made the exchange 20x too fast at
@@ -362,14 +359,15 @@ static void excite(GbString *s, const GbStringParams *sp, int velocity, bool fre
 // Every recursive filter here would otherwise decay into denormal floats (orders of magnitude
 // slower on x86) while a string rings out; the loop gets a tiny alternating offset (~-360 dBFS)
 // that keeps everything downstream of it in normal range without ever being audible.
-static inline float bridge(GbStringPol *P, int w, float xf_step) {
-    float x = P->line[(w - P->ni) & GB_LINE_MASK];
-    if (P->ni_xf < 1.0f) {
-        x = P->line[(w - P->ni_old) & GB_LINE_MASK] + P->ni_xf * (x - P->line[(w - P->ni_old) & GB_LINE_MASK]);
-        P->ni_xf += xf_step;
-    }
-    float y = P->frac_eta * x + P->frac_x1 - P->frac_eta * P->frac_y1;
-    P->frac_x1 = x; P->frac_y1 = y;
+static inline float bridge(GbStringPol *P, int w) {
+    // Cubic Lagrange read at delay d_cur (taps n-1 .. n+2 around it).
+    float D = P->d_cur;
+    int n = (int)D; float f = D - (float)n;
+    float xm1 = P->line[(w - (n - 1)) & GB_LINE_MASK], x0 = P->line[(w - n) & GB_LINE_MASK];
+    float x1 = P->line[(w - (n + 1)) & GB_LINE_MASK], x2 = P->line[(w - (n + 2)) & GB_LINE_MASK];
+    float y = -f * (f - 1.0f) * (f - 2.0f) * (1.0f / 6.0f) * xm1 + (f + 1.0f) * (f - 1.0f) * (f - 2.0f) * 0.5f * x0
+            - (f + 1.0f) * f * (f - 2.0f) * 0.5f * x1 + (f + 1.0f) * f * (f - 1.0f) * (1.0f / 6.0f) * x2;
+
     if (P->disp_c != 0.0f) {
         float c = P->disp_c;
         for (int st = 0; st < GB_DISP_STAGES; st++) {
@@ -486,9 +484,17 @@ float gb_string_process(GbString *s, const GbStringParams *sp, float hz, bool re
     if (--s->ctl_count <= 0) { update_coeffs(s, sp, hz); s->ctl_count = GB_CTL_INTERVAL; }
 
     // 1. Bridge: both loops complete one more sample, then the polarizations exchange energy.
-    float xf_step = s->k48 / 48.0f; // a whole-sample length change crossfades over 1 ms
-    float y0 = bridge(&s->pol[0], s->w, xf_step);
-    float y1 = s->pol2_on ? bridge(&s->pol[1], s->w, xf_step) : 0.0f;
+    // The loop length follows the pitch asked for, every sample (see update_coeffs).
+    for (int p = 0; p < (s->pol2_on ? 2 : 1); p++) {
+        GbStringPol *P = &s->pol[p];
+        P->d_cur = clampf(s->sr / (fmaxf(hz, 1.0f) * P->pitch_k) - P->d_offset, 2.0f, (float)(GB_LINE_LEN - 8));
+    }
+    // Positions along the string (pickups, pluck point, touches) scale with the loop length, so
+    // they move with it every sample too: a pickup whose read point hopped every 16 samples during
+    // a bend was heard (a velocity pickup most of all) as crunch.
+    s->half_len = 0.5f * s->pol[0].d_cur;
+    float y0 = bridge(&s->pol[0], s->w);
+    float y1 = s->pol2_on ? bridge(&s->pol[1], s->w) : 0.0f;
     if (s->pol2_on) {
         if (s->rot_s != 0.0f) {
             float a = s->rot_c * y0 + s->rot_s * y1, b = -s->rot_s * y0 + s->rot_c * y1;
@@ -524,6 +530,12 @@ float gb_string_process(GbString *s, const GbStringParams *sp, float hz, bool re
     // Low partials barely move that close to the bridge and are damped least; the highs go
     // first, leaving the muted thud. It follows mute_cur continuously, so a pedal, the mod wheel
     // or aftertouch can choke, half-mute or open a note while it sounds.
+    // The release damper also darkens the string as it fades: a light touch near the bridge
+    // (like the palm mute, it never changes the loop length).
+    if (s->rel_mix > 0.002f) {
+        float amt = 0.12f * s->rel_mix;
+        for (int p = 0; p < npol; p++) pol_damp_at(&s->pol[p], w, half, 0.93f, amt);
+    }
     if (s->mute_cur > 0.0005f) {
         float amt = 0.45f * s->mute_cur; // a touch acts once per wave pass, at any sample rate
         for (int p = 0; p < npol; p++) {
