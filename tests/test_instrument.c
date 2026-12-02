@@ -305,6 +305,28 @@ int main(void) {
                    "2-5 kHz during a slide: round %.4f, no squeak %.4f, flat %.4f", sq[0], sq[1], sq[2]);
         test_check(hj_db < -15 && hj_db > -60, "instrument/noise/shift_squeak", "squeak burst after a 5-fret hammer-on: %.1f dB relative to the note", hj_db);
     }
+    // Sympathetic resonance: after a short A1 (on the open A string), the open E and D strings
+    // ring on (shared partials); after a Bb1 far less does. Measured as the difference between
+    // Sympathetic 100 and 0, after the note has been stopped.
+    {
+        double ring[2];
+        static float keep[SR * 2];
+        for (int t = 0; t < 2; t++) {
+            int note = t ? 34 : 33;
+            for (int k = 0; k < 2; k++) {
+                fresh();
+                gb_param_set_key(&g_inst.p, "sympathetic", k ? 100 : 0);
+                gb_param_set_key(&g_inst.p, "finger_noise", 0);
+                Ev ev[] = { {0.0, 0, note, 110}, {0.4, 1, note, 0} };
+                run(ev, 2, 1.2);
+                if (!k) memcpy(keep, g_l, sizeof(float) * (size_t)(1.2 * SR));
+            }
+            double d = 0; for (int i = (int)(0.8 * SR); i < (int)(1.2 * SR); i++) d += (g_l[i] - keep[i]) * (g_l[i] - keep[i]);
+            ring[t] = sqrt(d / (0.4 * SR));
+        }
+        test_check(ring[0] > 1e-4 && ring[0] > 2 * ring[1], "instrument/sympathetic",
+                   "open strings ringing after the note: A1 %.5f, Bb1 %.5f", ring[0], ring[1]);
+    }
     // Poly: with A1 held, C2 (A string fret 3 when free) goes to the E string fret 8, and both
     // ring; a new note forced onto a ringing string replaces it.
     {

@@ -83,6 +83,39 @@ static float gauge_of(const GbInstrument *inst, int str) {
     return g < 0.0f ? 0.0f : (g > 1.0f ? 1.0f : g);
 }
 
+// Sympathetic resonance. Each string of the set that isn't sounding is an open string, free to
+// ring: a comb loop at its open pitch (with a one-pole loss: ~4 s at the fundamental, the highs
+// shorter) driven by the bridge signal of the strings that are. It only builds up where a played
+// note shares partials with an open string -- an A rings the open A and E, not the B.
+static void sympathetic(GbInstrument *inst, const float *drive, int n, float *out_l, float *out_r, float amt) {
+    float D[GB_MAX_STRINGS], fb[GB_MAX_STRINGS]; bool on[GB_MAX_STRINGS];
+    for (int i = 0; i < GB_MAX_STRINGS; i++) {
+        on[i] = i < inst->nstrings && gb_string_is_silent(&inst->s[i].str);
+        if (!on[i]) { inst->sym_lp[i] = 0.0f; continue; }
+        float hz = 440.0f * exp2f(((float)open_note(inst, i) - 69.0f) / 12.0f);
+        D[i] = fminf((float)(GB_SYM_LEN - 4), inst->sr / hz - 0.5f); // the loss filter's half sample
+        fb[i] = powf(10.0f, -3.0f / (4.0f * hz));
+    }
+    float in_k = 0.02f * amt, out_k = 0.6f * amt * inst->gain;
+    for (int k = 0; k < n; k++) {
+        float y = 0.0f;
+        int w = inst->sym_w;
+        for (int i = 0; i < GB_MAX_STRINGS; i++) {
+            float *L = inst->sym_line[i];
+            if (!on[i]) { L[w] *= 0.99f; continue; } // a string being played (or not in the set) holds nothing
+            float rp = (float)w - D[i]; if (rp < 0.0f) rp += (float)GB_SYM_LEN;
+            int i0 = (int)rp; float fr = rp - (float)i0;
+            float d = L[i0] + fr * (L[(i0 + 1) & (GB_SYM_LEN - 1)] - L[i0]);
+            float lp = inst->sym_lp[i] = 0.5f * (d + inst->sym_lp[i]);
+            float v = fb[i] * lp + in_k * drive[k];
+            L[w] = v;
+            y += fb[i] * lp; // the ring only, not the drive passing through
+        }
+        inst->sym_w = (w + 1) & (GB_SYM_LEN - 1);
+        out_l[k] += y * out_k; out_r[k] += y * out_k;
+    }
+}
+
 void gb_inst_set_sample_rate(GbInstrument *inst, float sample_rate) {
     inst->sr = sample_rate;
     for (int i = 0; i < GB_MAX_STRINGS; i++) {
@@ -93,6 +126,7 @@ void gb_inst_set_sample_rate(GbInstrument *inst, float sample_rate) {
     }
     inst->nheld = 0; inst->mono_string = -1;
     gb_noise_init(&inst->noise, sample_rate);
+    memset(inst->sym_line, 0, sizeof(inst->sym_line)); memset(inst->sym_lp, 0, sizeof(inst->sym_lp)); inst->sym_w = 0;
 }
 
 // How much a string squeaks under a sliding finger: a roundwound's ridges the most, a flatwound's
@@ -425,7 +459,12 @@ static void tone_stage(GbInstrument *inst, float *out_l, float *out_r, int n) {
     }
 }
 
+static void process_block(GbInstrument *inst, float *out_l, float *out_r, int n);
 void gb_inst_process(GbInstrument *inst, float *out_l, float *out_r, int n) {
+    for (int pos = 0; pos < n; pos += 512) // in pieces of at most 512 frames (the per-block scratch buffers)
+        process_block(inst, out_l + pos, out_r + pos, n - pos < 512 ? n - pos : 512);
+}
+static void process_block(GbInstrument *inst, float *out_l, float *out_r, int n) {
     inst->nstrings = COUNT[set_of(inst)];
     // Live controls for this block.
     // Bend and Tune reach the strings smoothed (~3 ms), so a stream of MIDI bend messages -- each
@@ -455,6 +494,10 @@ void gb_inst_process(GbInstrument *inst, float *out_l, float *out_r, int n) {
         k_last_vib_amt = a < 0.0f ? 0.0f : (a > 1.0f ? 1.0f : a);
     }
 
+    float sym_amt = inst->p.sympathetic / 100.0f;
+    float drive[512]; // what the sounding strings put into the bridge (mono)
+    int nd = n;
+    memset(drive, 0, sizeof(float) * (size_t)nd);
     for (int i = 0; i < GB_MAX_STRINGS; i++) {
         GbStringSlot *s = &inst->s[i];
         if (gb_string_is_silent(&s->str)) continue;
@@ -502,6 +545,7 @@ void gb_inst_process(GbInstrument *inst, float *out_l, float *out_r, int n) {
             gb_string_process(&s->str, &sp, s->hz * pitch_mult, released, mute_ext, &l, &r);
             g += (target_gain - g) * gain_k;
             out_l[k] += l * g; out_r[k] += r * g;
+            if (k < nd) drive[k] += 0.5f * (l + r);
         }
         s->semis_sm = sm;
         if (k_last_vib_amt < vib_amt) k_last_vib_amt = vib_amt;
@@ -515,6 +559,7 @@ void gb_inst_process(GbInstrument *inst, float *out_l, float *out_r, int n) {
             for (int k = 0; k < m; k++) { out_l[pos + k] += tmp_l[k] * inst->gain; out_r[pos + k] += tmp_r[k] * inst->gain; }
         }
     }
+    if (sym_amt > 0.0f) sympathetic(inst, drive, nd, out_l, out_r, sym_amt);
     tone_stage(inst, out_l, out_r, n);
     // The shared smoothers advance once per block regardless of how many strings sound.
     inst->vib_amt_smooth += (k_last_vib_amt - inst->vib_amt_smooth) * (1.0f - powf(1.0f - amt_k, (float)n));

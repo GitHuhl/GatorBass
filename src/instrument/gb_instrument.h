@@ -14,6 +14,8 @@
 #define GB_MAX_STRINGS 6
 #define GB_MAX_HELD 16
 
+#define GB_SYM_LEN 8192 // longest open string loop: a low B at 192 kHz
+
 typedef struct {
     GbString str;
     int note;          // MIDI note it is playing (-1: none since the last silence)
@@ -51,6 +53,11 @@ typedef struct {
     float vib_amt_smooth;          // smoothed vibrato amount (0..1)
     int artic;                     // the current (latched) articulation, GbArticulation
     GbNoise noise;                 // squeaks, finger and stop noises
+    // Sympathetic resonance: each open string that isn't sounding, as a light loop tuned to its
+    // open pitch, driven by what the sounding strings put into the bridge.
+    float sym_line[GB_MAX_STRINGS][GB_SYM_LEN];
+    float sym_lp[GB_MAX_STRINGS];
+    int sym_w;
     // Tone stage state (after the strings are summed): a passive roll-off for displacement
     // pickups, and the active preamp's three biquads, per channel.
     float tone_lp[2];

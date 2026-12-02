@@ -60,6 +60,7 @@ typedef struct {
     // Playing noises
     float squeak;         // 0-100: fret squeak (slides, position shifts on wound strings)
     float finger_noise;   // 0-100: fretting finger lifting off, strings being stopped
+    float sympathetic;    // 0-100: open strings ringing along with the notes played
 } GbParams;
 
 typedef enum {

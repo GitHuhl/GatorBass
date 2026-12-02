@@ -153,7 +153,12 @@ static void update_coeffs(GbString *s, const GbStringParams *sp, float hz) {
         float B = 0.01f * powf(stiff, 2.0f) * TYPE_STIFF[stype];
         // On an instrument string: stiffness grows with thickness and, for the same string,
         // with fretting (B scales with 1/length^2), capped for the very top of the neck.
-        if (s->gauge >= 0.0f) B *= fminf(6.0f, (0.5f + s->gauge) / (s->len_frac * s->len_frac));
+        // Thickness counts roughly with its square (the core's bending stiffness grows with
+        // diameter^4 against tension ~ diameter^2): B0/E1 are markedly stiffer than D/G.
+        if (s->gauge >= 0.0f) {
+            float th = 0.35f + s->gauge;
+            B *= fminf(8.0f, 1.2f * th * th / (s->len_frac * s->len_frac));
+        }
         float w0 = 2.0f * (float)M_PI * f / s->sr;
         int n_ref = 8;
         while (n_ref > 2 && (float)n_ref * w0 * sqrtf(1.0f + B * (float)(n_ref * n_ref)) > 0.85f * (float)M_PI) n_ref--;
