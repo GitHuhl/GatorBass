@@ -17,6 +17,7 @@ static const char *const STRING_SETS[] = { "Bass 4 (EADG)", "Bass 5 (BEADG)", "B
 static const char *const STRING_PICKS[] = { "Auto", "1", "2", "3", "4", "5", "6" };
 static const char *const PLAY_MODES[] = { "Poly", "Mono" };
 static const char *const LEGATO_MODES[] = { "Hammer-on", "Slide", "Re-pluck" };
+static const char *const TUNINGS[] = { "Standard", "Drop", "Half Down", "Whole Down", "Custom" };
 
 #define S(field) offsetof(GbParams, str) + offsetof(GbStringParams, field)
 #define I(field) offsetof(GbParams, field)
@@ -70,6 +71,14 @@ const GbParamInfo GB_PARAMS[] = {
     { 66, "bend_range",     "Bend Range",     "Instrument", 0, 12, 2, true, GB_FMT_SEMI, NULL, I(bend_range) },
     { 67, "tune",           "Tune",           "Instrument", -100, 100, 0, false, GB_FMT_CENTS, NULL, I(tune) },
     { 68, "volume",         "Volume",         "Instrument", -60, 12, 0, false, GB_FMT_DB, NULL, I(volume) },
+
+    { 70, "tuning",         "Tuning",         "Tuning", 0, 4, 0, true, GB_FMT_CHOICE, TUNINGS, I(tuning) },
+    { 71, "string1_note",   "String 1 (lowest)", "Tuning", 0, 127, 28, true, GB_FMT_NOTE, NULL, I(string_note[0]) },
+    { 72, "string2_note",   "String 2",       "Tuning", 0, 127, 33, true, GB_FMT_NOTE, NULL, I(string_note[1]) },
+    { 73, "string3_note",   "String 3",       "Tuning", 0, 127, 38, true, GB_FMT_NOTE, NULL, I(string_note[2]) },
+    { 74, "string4_note",   "String 4",       "Tuning", 0, 127, 43, true, GB_FMT_NOTE, NULL, I(string_note[3]) },
+    { 75, "string5_note",   "String 5",       "Tuning", 0, 127, 48, true, GB_FMT_NOTE, NULL, I(string_note[4]) },
+    { 76, "string6_note",   "String 6",       "Tuning", 0, 127, 53, true, GB_FMT_NOTE, NULL, I(string_note[5]) },
 };
 const int GB_PARAM_COUNT = (int)(sizeof GB_PARAMS / sizeof GB_PARAMS[0]);
 
@@ -133,12 +142,34 @@ void gb_param_format(const GbParamInfo *info, float v, char *buf, size_t n) {
             else snprintf(buf, n, "CC %d", c);
             break;
         }
+        case GB_FMT_NOTE: {
+            static const char *const NAMES[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+            int note = (int)lroundf(v);
+            snprintf(buf, n, "%s%d", NAMES[((note % 12) + 12) % 12], note / 12 - 1);
+            break;
+        }
         default: snprintf(buf, n, "%.1f", v); break;
     }
 }
 
+// "E1", "F#2", "Bb0", "c4" -> MIDI note (60 = C4). Returns false if `t` isn't a note name.
+static bool parse_note_name(const char *t, float *out) {
+    static const int BASE[7] = { 9, 11, 0, 2, 4, 5, 7 }; // A B C D E F G
+    char c = t[0];
+    if (c >= 'a' && c <= 'g') c = (char)(c - 32);
+    if (c < 'A' || c > 'G') return false;
+    int note = BASE[c - 'A'];
+    t++;
+    if (*t == '#') { note++; t++; } else if (*t == 'b') { note--; t++; }
+    char *end; long oct = strtol(t, &end, 10);
+    if (end == t || *end != '\0') return false;
+    *out = (float)((oct + 1) * 12 + note);
+    return true;
+}
+
 bool gb_param_parse(const GbParamInfo *info, const char *text, float *out) {
     while (*text == ' ') text++;
+    if (info->fmt == GB_FMT_NOTE && parse_note_name(text, out)) return true;
     if (info->fmt == GB_FMT_CHOICE) {
         int count = (int)(info->max - info->min) + 1;
         for (int i = 0; i < count; i++) if (strncasecmp(text, info->choices[i], strlen(text)) == 0 && text[0]) { *out = info->min + (float)i; return true; }

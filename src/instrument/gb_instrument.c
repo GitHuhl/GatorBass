@@ -27,15 +27,29 @@ static int set_of(const GbInstrument *inst) {
     int set = (int)lroundf(inst->p.string_set);
     return set < 0 ? 0 : (set >= GB_SET_COUNT ? GB_SET_COUNT - 1 : set);
 }
+
+// The open note of string `str` (0 = lowest) under the current String Set and Tuning: the set's
+// standard tuning, or Drop (lowest string a whole step down), Half/Whole Down (every string down
+// a semitone/tone), or Custom (each string's own note).
+static int open_note(const GbInstrument *inst, int str) {
+    int set = set_of(inst);
+    int tuning = (int)lroundf(inst->p.tuning);
+    if (tuning == GB_TUNING_CUSTOM) return (int)lroundf(inst->p.string_note[str]);
+    int n = OPEN[set][str];
+    if (tuning == GB_TUNING_DROP && str == 0) n -= 2;
+    else if (tuning == GB_TUNING_HALF_DOWN) n -= 1;
+    else if (tuning == GB_TUNING_WHOLE_DOWN) n -= 2;
+    return n;
+}
 static float note_hz(int note) { return 440.0f * exp2f(((float)note - 69.0f) / 12.0f); }
 
 static bool reaches(const GbInstrument *inst, int str, int note) {
-    int open = OPEN[set_of(inst)][str];
+    int open = open_note(inst, str);
     return note >= open && note - open <= GB_MAX_FRET;
 }
 
 int gb_inst_place(const GbInstrument *inst, int note, int *fret) {
-    int set = set_of(inst), n = COUNT[set];
+    int n = COUNT[set_of(inst)];
     int str = -1;
     int pick = (int)lroundf(inst->p.string_pick);
     if (pick >= 1 && pick <= n && reaches(inst, pick - 1, note)) str = pick - 1;
@@ -44,23 +58,29 @@ int gb_inst_place(const GbInstrument *inst, int note, int *fret) {
         for (int i = 0; i < n; i++) {
             if (!reaches(inst, i, note)) continue;
             if (pass == 0 && inst->s[i].key_down) continue; // first look for a free string
-            int f = note - OPEN[set][i];
+            int f = note - open_note(inst, i);
             if (f < best_fret) { best_fret = f; str = i; }
         }
     }
-    if (str < 0) str = (note < OPEN[set][0]) ? 0 : n - 1; // out of range: lowest (open) or highest string
-    if (fret) { int f = note - OPEN[set][str]; *fret = f < 0 ? 0 : f; }
+    if (str < 0) { // out of range: the lowest-tuned string (open) if below everything, else the highest
+        int lo = 0, hi = 0;
+        for (int i = 1; i < n; i++) { if (open_note(inst, i) < open_note(inst, lo)) lo = i; if (open_note(inst, i) > open_note(inst, hi)) hi = i; }
+        str = (note < open_note(inst, lo)) ? lo : hi;
+    }
+    if (fret) { int f = note - open_note(inst, str); *fret = f < 0 ? 0 : f; }
     return str;
 }
 
 static float len_frac_for(const GbInstrument *inst, int str, int note) {
-    int f = note - OPEN[set_of(inst)][str];
+    int f = note - open_note(inst, str);
     if (f < 0) f = 0;
     return exp2f(-(float)f / 12.0f);
 }
+// A string's thickness follows its open pitch (lower = thicker), so a detuned string behaves like
+// the heavier string it really is: 1 at B0, ~0.84 at E1, ~0.4 at G2, 0 at a guitar's high E.
 static float gauge_of(const GbInstrument *inst, int str) {
-    int n = COUNT[set_of(inst)];
-    return n > 1 ? 1.0f - (float)str / (float)(n - 1) : 0.5f;
+    float g = (55.0f - (float)open_note(inst, str)) / 32.0f;
+    return g < 0.0f ? 0.0f : (g > 1.0f ? 1.0f : g);
 }
 
 void gb_inst_set_sample_rate(GbInstrument *inst, float sample_rate) {

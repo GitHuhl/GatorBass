@@ -67,6 +67,33 @@ int main(void) {
         int fb; int sb = gb_inst_place(&g_inst, 23, &fb);
         test_check(sb == 0 && fb == 0, "instrument/placement/bass5_low_b", "B0 on string %d fret %d", sb, fb);
     }
+    // Tunings: Drop (D1 on the open lowest string), Half Down (Eb1 open, E1 at fret 1), Custom
+    // BEAD on a 4-string (B0 open on string 1, E1 open on string 2); note names both ways.
+    {
+        fresh();
+        int f, s;
+        gb_param_set_key(&g_inst.p, "tuning", GB_TUNING_DROP);
+        s = gb_inst_place(&g_inst, 26, &f); int dropok = (s == 0 && f == 0);
+        gb_param_set_key(&g_inst.p, "tuning", GB_TUNING_HALF_DOWN);
+        int fe; int se = gb_inst_place(&g_inst, 28, &fe); int s2 = gb_inst_place(&g_inst, 27, &f); int halfok = (se == 0 && fe == 1 && s2 == 0 && f == 0);
+        gb_param_set_key(&g_inst.p, "tuning", GB_TUNING_CUSTOM);
+        const GbParamInfo *n1 = gb_param_by_key("string1_note"); float v;
+        bool parsed = gb_param_parse(n1, "B0", &v) && v == 23.0f; gb_param_set(&g_inst.p, n1, v);
+        gb_param_set_key(&g_inst.p, "string2_note", 28); gb_param_set_key(&g_inst.p, "string3_note", 33); gb_param_set_key(&g_inst.p, "string4_note", 38);
+        int fb; int sb = gb_inst_place(&g_inst, 23, &fb); int fE; int sE = gb_inst_place(&g_inst, 28, &fE);
+        char name[16]; gb_param_format(n1, 23.0f, name, sizeof name);
+        float fl; bool flat = gb_param_parse(n1, "Bb0", &fl) && fl == 22.0f;
+        test_check(dropok && halfok && parsed && sb == 0 && fb == 0 && sE == 1 && fE == 0 && !strcmp(name, "B0") && flat,
+                   "instrument/tunings", "drop %d half %d parse %d BEAD: B0 -> %d/%d, E1 -> %d/%d; 23 shows \"%s\"; Bb0 %d", dropok, halfok, parsed, sb, fb, sE, fE, name, flat);
+        // The detuned string sounds at its new pitch: Drop D, open low string, plays D1.
+        fresh();
+        gb_param_set_key(&g_inst.p, "tuning", GB_TUNING_DROP);
+        gb_param_set_key(&g_inst.p, "nonlinear", 0);
+        Ev ev[] = { {0.0, 0, 26, 100} };
+        run(ev, 1, 1.0);
+        double fd = peak_freq(0.3, 0.6, hz(26));
+        test_check(fabs(1200 * log2(fd / hz(26))) < 3.0 && g_inst.s[0].note == 26, "instrument/drop_d_sounds", "D1 on the dropped string: %.2f Hz (want %.2f)", fd, hz(26));
+    }
     // Poly: with A1 held, C2 (A string fret 3 when free) goes to the E string fret 8, and both
     // ring; a new note forced onto a ringing string replaces it.
     {

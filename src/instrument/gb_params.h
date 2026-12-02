@@ -11,6 +11,7 @@
 typedef enum { GB_SET_BASS4 = 0, GB_SET_BASS5, GB_SET_BASS6, GB_SET_GUITAR6, GB_SET_COUNT } GbStringSet;
 typedef enum { GB_PLAY_POLY = 0, GB_PLAY_MONO, GB_PLAY_COUNT } GbPlayMode;
 typedef enum { GB_LEGATO_HAMMER = 0, GB_LEGATO_SLIDE, GB_LEGATO_REPLUCK, GB_LEGATO_COUNT } GbLegatoMode;
+typedef enum { GB_TUNING_STANDARD = 0, GB_TUNING_DROP, GB_TUNING_HALF_DOWN, GB_TUNING_WHOLE_DOWN, GB_TUNING_CUSTOM, GB_TUNING_COUNT } GbTuning;
 
 // Everything a GatorBass patch is.
 typedef struct {
@@ -24,6 +25,8 @@ typedef struct {
     float tune;           // -100..100 cents
     float mute_src;       // -1 = none, 0-127 = MIDI CC number, 128 = channel aftertouch: adds to Mute live
     float volume;         // -60..+12 dB
+    float tuning;         // GbTuning: Standard / Drop / Half Down / Whole Down for the String Set, or Custom
+    float string_note[6]; // Custom tuning: each string's open note (MIDI), string 1 = lowest
 } GbParams;
 
 typedef enum {
@@ -38,6 +41,7 @@ typedef enum {
     GB_FMT_CHOICE,   // one of `choices`
     GB_FMT_NODE,     // "Off" / "1/3"
     GB_FMT_SOURCE,   // "Off" / "CC 7" / "Mod Wheel" / "Aftertouch"
+    GB_FMT_NOTE,     // "E1" (MIDI note, 60 = C4)
 } GbParamFmt;
 
 typedef struct {
