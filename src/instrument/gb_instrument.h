@@ -25,6 +25,9 @@ typedef struct {
     float vib_time;     // seconds since the note started
     float vib_rate_k, vib_depth_k; // this cycle's humanize factors
     unsigned int rng;
+    // Channel per String: this string's own pitch bend (-1..1) and aftertouch (0..1)
+    float bend, pressure;
+    float semis_sm;     // smoothed bend + tune for this string (semitones)
 } GbStringSlot;
 
 typedef struct {
@@ -41,7 +44,6 @@ typedef struct {
     float pressure;                // channel aftertouch 0..1
     bool sustain;
     float gain;                    // smoothed output gain
-    float semis_smooth;            // smoothed bend + tune (semitones)
     float vib_amt_smooth;          // smoothed vibrato amount (0..1)
 } GbInstrument;
 
@@ -50,6 +52,14 @@ void gb_inst_init(GbInstrument *inst, float sample_rate);
 // Changes the sample rate (silences everything).
 void gb_inst_set_sample_rate(GbInstrument *inst, float sample_rate);
 
+// One MIDI message (status byte with its channel). In Channel per String mode, notes, pitch bend
+// and channel aftertouch on a string's channel go to that string only; CCs are global.
+void gb_inst_midi(GbInstrument *inst, unsigned char status, unsigned char d1, unsigned char d2);
+// Note on/off on MIDI channel `channel` (0-15), or -1 for "any" (Omni behaviour).
+void gb_inst_note_on_ch(GbInstrument *inst, int channel, int note, int velocity);
+void gb_inst_note_off_ch(GbInstrument *inst, int channel, int note);
+
+// Omni shorthands (channel -1).
 void gb_inst_note_on(GbInstrument *inst, int note, int velocity);
 void gb_inst_note_off(GbInstrument *inst, int note);
 void gb_inst_cc(GbInstrument *inst, int cc, float value01);   // 64 = sustain pedal; 120/123 = all sound/notes off

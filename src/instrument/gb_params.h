@@ -11,6 +11,8 @@
 typedef enum { GB_SET_BASS4 = 0, GB_SET_BASS5, GB_SET_BASS6, GB_SET_GUITAR6, GB_SET_COUNT } GbStringSet;
 typedef enum { GB_PLAY_POLY = 0, GB_PLAY_MONO, GB_PLAY_COUNT } GbPlayMode;
 typedef enum { GB_LEGATO_HAMMER = 0, GB_LEGATO_SLIDE, GB_LEGATO_REPLUCK, GB_LEGATO_COUNT } GbLegatoMode;
+typedef enum { GB_MIDI_OMNI = 0, GB_MIDI_PER_STRING, GB_MIDI_MODE_COUNT } GbMidiMode;
+typedef enum { GB_ORDER_LOW_FIRST = 0, GB_ORDER_HIGH_FIRST } GbChannelOrder;
 typedef enum { GB_VIB_OFF = 0, GB_VIB_SHARP, GB_VIB_CENTERED, GB_VIB_COUNT } GbVibratoMode;
 typedef enum { GB_TUNING_STANDARD = 0, GB_TUNING_DROP, GB_TUNING_HALF_DOWN, GB_TUNING_WHOLE_DOWN, GB_TUNING_CUSTOM, GB_TUNING_COUNT } GbTuning;
 
@@ -37,6 +39,11 @@ typedef struct {
     float vib_delay;      // 0-2000 ms after the note starts
     float vib_fade;       // 0-2000 ms fade-in after the delay
     float vib_humanize;   // 0-100: cycle-to-cycle variation of rate and depth
+    // MIDI
+    float midi_mode;      // GbMidiMode: Omni (the default: channels are ignored), or Channel per String
+                          //     -- opt-in, only for MIDI guitars/basses that send each string on its own channel
+    float midi_base_ch;   // 1-16: the channel of the first string
+    float midi_order;     // GbChannelOrder: is the first string the lowest or the highest?
 } GbParams;
 
 typedef enum {

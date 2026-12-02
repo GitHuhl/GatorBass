@@ -106,6 +106,7 @@ static void pluck(GbInstrument *inst, int str, int note, int velocity) {
     s->vib_phase = 0.0f; s->vib_time = 0.0f; s->vib_rate_k = 1.0f; s->vib_depth_k = 1.0f;
     s->note = note; s->key_down = true; s->sustained = false; s->velocity = velocity;
     s->hz = s->hz_target = note_hz(note);
+    s->semis_sm = (inst->bend + s->bend) * inst->p.bend_range + inst->p.tune / 100.0f; // starts at the current bend, no glide in
     gb_string_note_on(&s->str, &inst->p.str, s->hz, velocity, len_frac_for(inst, str, note), gauge_of(inst, str));
 }
 
@@ -151,6 +152,48 @@ static void held_remove(GbInstrument *inst, int note) {
         memmove(&inst->held[i], &inst->held[i + 1], sizeof(int) * (size_t)(inst->nheld - i - 1));
         memmove(&inst->held_vel[i], &inst->held_vel[i + 1], sizeof(int) * (size_t)(inst->nheld - i - 1));
         inst->nheld--; return;
+    }
+}
+
+// Channel per String: which string a MIDI channel (0-15) plays, or -1 for none.
+static int channel_string(const GbInstrument *inst, int channel) {
+    if ((int)lroundf(inst->p.midi_mode) != GB_MIDI_PER_STRING || channel < 0) return -1;
+    int idx = channel - ((int)lroundf(inst->p.midi_base_ch) - 1), n = COUNT[set_of(inst)];
+    if (idx < 0 || idx >= n) return -1;
+    return (int)lroundf(inst->p.midi_order) == GB_ORDER_HIGH_FIRST ? n - 1 - idx : idx;
+}
+static bool per_string(const GbInstrument *inst) { return (int)lroundf(inst->p.midi_mode) == GB_MIDI_PER_STRING; }
+
+void gb_inst_note_on_ch(GbInstrument *inst, int channel, int note, int velocity) {
+    if (!per_string(inst)) { gb_inst_note_on(inst, note, velocity); return; }
+    if (velocity <= 0) { gb_inst_note_off_ch(inst, channel, note); return; }
+    int str = channel_string(inst, channel);
+    if (str >= 0) pluck(inst, str, note, velocity); // that string, whatever fret the note needs
+}
+
+void gb_inst_note_off_ch(GbInstrument *inst, int channel, int note) {
+    if (!per_string(inst)) { gb_inst_note_off(inst, note); return; }
+    int str = channel_string(inst, channel);
+    if (str >= 0 && inst->s[str].note == note && inst->s[str].key_down) {
+        inst->s[str].key_down = false;
+        inst->s[str].sustained = inst->sustain;
+    }
+}
+
+void gb_inst_midi(GbInstrument *inst, unsigned char status, unsigned char d1, unsigned char d2) {
+    int st = status & 0xF0, ch = status & 0x0F;
+    d1 &= 0x7F; d2 &= 0x7F;
+    if (st == 0x90) gb_inst_note_on_ch(inst, ch, d1, d2);
+    else if (st == 0x80) gb_inst_note_off_ch(inst, ch, d1);
+    else if (st == 0xB0) gb_inst_cc(inst, d1, (float)d2 / 127.0f);
+    else if (st == 0xE0 || st == 0xD0) {
+        float v = st == 0xE0 ? (float)((d2 << 7 | d1) - 8192) / 8192.0f : (float)d1 / 127.0f;
+        int str = channel_string(inst, ch);
+        if (per_string(inst)) {
+            if (str < 0) return;
+            if (st == 0xE0) inst->s[str].bend = v < -1.0f ? -1.0f : v; else inst->s[str].pressure = v;
+        } else if (st == 0xE0) gb_inst_pitch_bend(inst, v);
+        else gb_inst_pressure(inst, v);
     }
 }
 
@@ -227,10 +270,8 @@ void gb_inst_process(GbInstrument *inst, float *out_l, float *out_r, int n) {
     // Live controls for this block.
     // Bend and Tune reach the strings smoothed (~3 ms), so a stream of MIDI bend messages -- each
     // one a small step -- bends the strings without zipper noise.
-    float semis = inst->bend * inst->p.bend_range + inst->p.tune / 100.0f;
     float bend_k = 1.0f - expf(-1.0f / (0.003f * inst->sr));
     int src = (int)lroundf(inst->p.mute_src);
-    float mute_ext = (src >= 0 && src < 128) ? inst->cc[src] : (src == 128 ? inst->pressure : 0.0f);
     float slide_k = 1.0f - expf(-3.0f / (fmaxf(inst->p.slide_time, 1.0f) * 0.001f * inst->sr));
     float target_gain = GB_HEADROOM * powf(10.0f, inst->p.volume / 20.0f);
     float gain_k = 1.0f - expf(-1.0f / (0.01f * inst->sr));
@@ -241,18 +282,29 @@ void gb_inst_process(GbInstrument *inst, float *out_l, float *out_r, int n) {
     // source, smoothed.
     int vmode = (int)lroundf(inst->p.vib_mode);
     int vsrc = (int)lroundf(inst->p.vib_src);
-    float vib_amt = inst->p.vib_amount / 100.0f + ((vsrc >= 0 && vsrc < 128) ? inst->cc[vsrc] : (vsrc == 128 ? inst->pressure : 0.0f));
-    vib_amt = vib_amt < 0.0f ? 0.0f : (vib_amt > 1.0f ? 1.0f : vib_amt);
+
     float amt_k = 1.0f - expf(-1.0f / (0.01f * inst->sr));
     float dt = 1.0f / inst->sr;
     float vdelay = inst->p.vib_delay * 0.001f, vfade = inst->p.vib_fade * 0.001f;
     float human = inst->p.vib_humanize / 100.0f;
+    float k_last_vib_amt = 0.0f; // the vibrato amount (largest over the sounding strings) the shared smoother follows
+    { // with nothing sounding the smoother still has to follow the controls
+        float press = inst->pressure;
+        float a = inst->p.vib_amount / 100.0f + ((vsrc >= 0 && vsrc < 128) ? inst->cc[vsrc] : (vsrc == 128 ? press : 0.0f));
+        k_last_vib_amt = a < 0.0f ? 0.0f : (a > 1.0f ? 1.0f : a);
+    }
 
     for (int i = 0; i < GB_MAX_STRINGS; i++) {
         GbStringSlot *s = &inst->s[i];
         if (gb_string_is_silent(&s->str)) continue;
         bool released = !s->key_down && !s->sustained;
-        float g = inst->gain, sm = inst->semis_smooth, va = inst->vib_amt_smooth;
+        // This string's bend, aftertouch-driven sources (its own channel's in Channel per String).
+        float semis = (inst->bend + s->bend) * inst->p.bend_range + inst->p.tune / 100.0f;
+        float press = fminf(1.0f, inst->pressure + s->pressure);
+        float mute_ext = (src >= 0 && src < 128) ? inst->cc[src] : (src == 128 ? press : 0.0f);
+        float vib_amt = inst->p.vib_amount / 100.0f + ((vsrc >= 0 && vsrc < 128) ? inst->cc[vsrc] : (vsrc == 128 ? press : 0.0f));
+        vib_amt = vib_amt < 0.0f ? 0.0f : (vib_amt > 1.0f ? 1.0f : vib_amt);
+        float g = inst->gain, sm = s->semis_sm, va = inst->vib_amt_smooth;
         for (int k = 0; k < n; k++) {
             sm += (semis - sm) * bend_k;
             va += (vib_amt - va) * amt_k;
@@ -284,9 +336,10 @@ void gb_inst_process(GbInstrument *inst, float *out_l, float *out_r, int n) {
             g += (target_gain - g) * gain_k;
             out_l[k] += l * g; out_r[k] += r * g;
         }
+        s->semis_sm = sm;
+        if (k_last_vib_amt < vib_amt) k_last_vib_amt = vib_amt;
     }
-    // The smoothers advance once per block regardless of how many strings sound.
-    inst->semis_smooth += (semis - inst->semis_smooth) * (1.0f - powf(1.0f - bend_k, (float)n));
-    inst->vib_amt_smooth += (vib_amt - inst->vib_amt_smooth) * (1.0f - powf(1.0f - amt_k, (float)n));
+    // The shared smoothers advance once per block regardless of how many strings sound.
+    inst->vib_amt_smooth += (k_last_vib_amt - inst->vib_amt_smooth) * (1.0f - powf(1.0f - amt_k, (float)n));
     inst->gain += (target_gain - inst->gain) * (1.0f - powf(1.0f - gain_k, (float)n));
 }

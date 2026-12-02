@@ -66,22 +66,17 @@ static void handle_event(GbClap *g, const clap_event_header_t *h) {
     switch (h->type) {
         case CLAP_EVENT_NOTE_ON: {
             const clap_event_note_t *e = (const clap_event_note_t *)h;
-            gb_inst_note_on(inst, e->key, (int)(e->velocity * 127.0 + 0.5) < 1 ? 1 : (int)(e->velocity * 127.0 + 0.5));
+            gb_inst_note_on_ch(inst, e->channel, e->key, (int)(e->velocity * 127.0 + 0.5) < 1 ? 1 : (int)(e->velocity * 127.0 + 0.5));
             break;
         }
         case CLAP_EVENT_NOTE_OFF: case CLAP_EVENT_NOTE_CHOKE: {
             const clap_event_note_t *e = (const clap_event_note_t *)h;
-            if (e->key < 0) gb_inst_all_notes_off(inst); else gb_inst_note_off(inst, e->key);
+            if (e->key < 0) gb_inst_all_notes_off(inst); else gb_inst_note_off_ch(inst, e->channel, e->key);
             break;
         }
         case CLAP_EVENT_MIDI: {
             const clap_event_midi_t *e = (const clap_event_midi_t *)h;
-            int status = e->data[0] & 0xF0, d1 = e->data[1] & 0x7F, d2 = e->data[2] & 0x7F;
-            if (status == 0x90) gb_inst_note_on(inst, d1, d2);
-            else if (status == 0x80) gb_inst_note_off(inst, d1);
-            else if (status == 0xB0) gb_inst_cc(inst, d1, (float)d2 / 127.0f);
-            else if (status == 0xE0) gb_inst_pitch_bend(inst, (float)((d2 << 7 | d1) - 8192) / 8192.0f);
-            else if (status == 0xD0) gb_inst_pressure(inst, (float)d1 / 127.0f);
+            gb_inst_midi(inst, e->data[0], e->data[1], e->data[2]);
             break;
         }
         case CLAP_EVENT_PARAM_VALUE: {

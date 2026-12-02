@@ -52,12 +52,7 @@ static void midi_drain(void) {
     unsigned int h = atomic_load_explicit(&g_q_head, memory_order_acquire);
     for (; t != h; t++) {
         MidiMsg m = g_q[t & (MIDI_Q - 1)];
-        int st = m.status & 0xF0;
-        if (st == 0x90) gb_inst_note_on(&g_inst, m.d1, m.d2);
-        else if (st == 0x80) gb_inst_note_off(&g_inst, m.d1);
-        else if (st == 0xB0) gb_inst_cc(&g_inst, m.d1, (float)m.d2 / 127.0f);
-        else if (st == 0xE0) gb_inst_pitch_bend(&g_inst, (float)((m.d2 << 7 | m.d1) - 8192) / 8192.0f);
-        else if (st == 0xD0) gb_inst_pressure(&g_inst, (float)m.d1 / 127.0f);
+        gb_inst_midi(&g_inst, m.status, m.d1, m.d2);
     }
     atomic_store_explicit(&g_q_tail, t, memory_order_release);
 }
@@ -74,11 +69,12 @@ static void *midi_thread(void *arg) {
         }
         if (snd_seq_event_input(g_seq, &ev) < 0 || !ev) continue;
         switch (ev->type) {
-            case SND_SEQ_EVENT_NOTEON:  midi_push((MidiMsg){ 0x90, ev->data.note.note, ev->data.note.velocity }); break;
-            case SND_SEQ_EVENT_NOTEOFF: midi_push((MidiMsg){ 0x80, ev->data.note.note, 0 }); break;
-            case SND_SEQ_EVENT_CONTROLLER: midi_push((MidiMsg){ 0xB0, (unsigned char)ev->data.control.param, (unsigned char)ev->data.control.value }); break;
-            case SND_SEQ_EVENT_PITCHBEND: { int v = ev->data.control.value + 8192; midi_push((MidiMsg){ 0xE0, (unsigned char)(v & 0x7F), (unsigned char)((v >> 7) & 0x7F) }); break; }
-            case SND_SEQ_EVENT_CHANPRESS: midi_push((MidiMsg){ 0xD0, (unsigned char)ev->data.control.value, 0 }); break;
+            // The channel travels in the status byte (Channel per String mode needs it).
+            case SND_SEQ_EVENT_NOTEON:  midi_push((MidiMsg){ (unsigned char)(0x90 | (ev->data.note.channel & 15)), ev->data.note.note, ev->data.note.velocity }); break;
+            case SND_SEQ_EVENT_NOTEOFF: midi_push((MidiMsg){ (unsigned char)(0x80 | (ev->data.note.channel & 15)), ev->data.note.note, 0 }); break;
+            case SND_SEQ_EVENT_CONTROLLER: midi_push((MidiMsg){ (unsigned char)(0xB0 | (ev->data.control.channel & 15)), (unsigned char)ev->data.control.param, (unsigned char)ev->data.control.value }); break;
+            case SND_SEQ_EVENT_PITCHBEND: { int v = ev->data.control.value + 8192; midi_push((MidiMsg){ (unsigned char)(0xE0 | (ev->data.control.channel & 15)), (unsigned char)(v & 0x7F), (unsigned char)((v >> 7) & 0x7F) }); break; }
+            case SND_SEQ_EVENT_CHANPRESS: midi_push((MidiMsg){ (unsigned char)(0xD0 | (ev->data.control.channel & 15)), (unsigned char)ev->data.control.value, 0 }); break;
             default: break;
         }
     }

@@ -143,6 +143,29 @@ int main(void) {
         test_check(hi_w0 - lo_w0 < 4.0 && hi_w1 > 42.0 && lo_w1 > -3.0, "instrument/vibrato/mod_wheel",
                    "wheel down %+.1f .. %+.1f c; wheel up %+.1f .. %+.1f c", lo_w0, hi_w0, lo_w1, hi_w1);
     }
+    // MIDI channels. Omni (the default): channels are ignored -- notes on channels 1 and 5 both
+    // play normally and a bend on any channel bends everything. Channel per String (opt-in, base
+    // channel 1, highest string first like most MIDI guitars): channel 1 = G string, channel 4 =
+    // E string, whatever the note; a bend on channel 4 bends only the E string.
+    {
+        fresh();
+        int s_om = -1;
+        gb_inst_midi(&g_inst, 0x94, 33, 100);          // channel 5, Omni: A1 placed normally (A string)
+        s_om = g_inst.s[1].note == 33 ? 1 : -1;
+        fresh();
+        gb_param_set_key(&g_inst.p, "midi_mode", GB_MIDI_PER_STRING);
+        gb_param_set_key(&g_inst.p, "play_mode", GB_PLAY_POLY);
+        gb_inst_midi(&g_inst, 0x90, 50, 100);          // channel 1 -> highest string (G), D3 at fret 7
+        gb_inst_midi(&g_inst, 0x93, 36, 100);          // channel 4 -> lowest string (E), C2 at fret 8
+        gb_inst_midi(&g_inst, 0x97, 40, 100);          // channel 8 -> no string: ignored
+        int g_ok = g_inst.s[3].note == 50, e_ok = g_inst.s[0].note == 36, none = g_inst.s[1].note < 0 && g_inst.s[2].note < 0;
+        gb_inst_midi(&g_inst, 0xE3, 0x7F, 0x7F);       // full bend up on channel 4 only
+        test_check(s_om == 1 && g_ok && e_ok && none && g_inst.s[0].bend > 0.99f && g_inst.s[3].bend == 0.0f && g_inst.bend == 0.0f,
+                   "instrument/midi/channel_per_string", "omni A1 on string %d; per-string: G plays %d, E plays %d, others idle %d; bends E %.2f G %.2f global %.2f",
+                   s_om, g_inst.s[3].note, g_inst.s[0].note, none, g_inst.s[0].bend, g_inst.s[3].bend, g_inst.bend);
+        GbParams d; gb_params_default(&d);
+        test_check((int)d.midi_mode == GB_MIDI_OMNI, "instrument/midi/omni_by_default", "MIDI Mode defaults to %d", (int)d.midi_mode);
+    }
     // Poly: with A1 held, C2 (A string fret 3 when free) goes to the E string fret 8, and both
     // ring; a new note forced onto a ringing string replaces it.
     {

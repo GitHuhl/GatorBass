@@ -18,6 +18,8 @@ static const char *const STRING_PICKS[] = { "Auto", "1", "2", "3", "4", "5", "6"
 static const char *const PLAY_MODES[] = { "Poly", "Mono" };
 static const char *const LEGATO_MODES[] = { "Hammer-on", "Slide", "Re-pluck" };
 static const char *const VIB_MODES[] = { "Off", "Sharp", "Centered" };
+static const char *const MIDI_MODES[] = { "Omni", "Channel per String" };
+static const char *const MIDI_ORDERS[] = { "Lowest string first", "Highest string first" };
 static const char *const TUNINGS[] = { "Standard", "Drop", "Half Down", "Whole Down", "Custom" };
 
 #define S(field) offsetof(GbParams, str) + offsetof(GbStringParams, field)
@@ -69,7 +71,7 @@ const GbParamInfo GB_PARAMS[] = {
     { 63, "legato_mode",    "Legato",         "Instrument", 0, 2, 0, true, GB_FMT_CHOICE, LEGATO_MODES, I(legato_mode) },
     { 64, "legato_amt",     "Hammer-on Tap",  "Instrument", 0, 100, 50, false, GB_FMT_NUMBER, NULL, S(legato_amt) },
     { 65, "slide_time",     "Slide Time",     "Instrument", 10, 1000, 120, false, GB_FMT_MS, NULL, I(slide_time) },
-    { 66, "bend_range",     "Bend Range",     "Instrument", 0, 12, 2, true, GB_FMT_SEMI, NULL, I(bend_range) },
+    { 66, "bend_range",     "Bend Range",     "Instrument", 0, 48, 2, true, GB_FMT_SEMI, NULL, I(bend_range) },
     { 67, "tune",           "Tune",           "Instrument", -100, 100, 0, false, GB_FMT_CENTS, NULL, I(tune) },
     { 68, "volume",         "Volume",         "Instrument", -60, 12, 0, false, GB_FMT_DB, NULL, I(volume) },
 
@@ -89,6 +91,10 @@ const GbParamInfo GB_PARAMS[] = {
     { 85, "vib_delay",      "Vibrato Delay",  "Vibrato", 0, 2000, 0, false, GB_FMT_MS, NULL, I(vib_delay) },
     { 86, "vib_fade",       "Vibrato Fade-in", "Vibrato", 0, 2000, 150, false, GB_FMT_MS, NULL, I(vib_fade) },
     { 87, "vib_humanize",   "Vibrato Humanize", "Vibrato", 0, 100, 30, false, GB_FMT_NUMBER, NULL, I(vib_humanize) },
+
+    { 90, "midi_mode",      "MIDI Mode",      "MIDI", 0, 1, 0, true, GB_FMT_CHOICE, MIDI_MODES, I(midi_mode) },
+    { 91, "midi_base_ch",   "First String Channel", "MIDI", 1, 16, 1, true, GB_FMT_NUMBER, NULL, I(midi_base_ch) },
+    { 92, "midi_order",     "Channel Order",  "MIDI", 0, 1, 1, true, GB_FMT_CHOICE, MIDI_ORDERS, I(midi_order) },
 };
 const int GB_PARAM_COUNT = (int)(sizeof GB_PARAMS / sizeof GB_PARAMS[0]);
 
