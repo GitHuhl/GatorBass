@@ -20,6 +20,11 @@ typedef struct {
     bool sustained;    // released while the sustain pedal was down
     float hz, hz_target; // current pitch (slides glide hz toward hz_target)
     int velocity;
+    // Vibrato (restarted at each new note on this string, carried through legato)
+    float vib_phase;    // 0..1
+    float vib_time;     // seconds since the note started
+    float vib_rate_k, vib_depth_k; // this cycle's humanize factors
+    unsigned int rng;
 } GbStringSlot;
 
 typedef struct {
@@ -37,6 +42,7 @@ typedef struct {
     bool sustain;
     float gain;                    // smoothed output gain
     float semis_smooth;            // smoothed bend + tune (semitones)
+    float vib_amt_smooth;          // smoothed vibrato amount (0..1)
 } GbInstrument;
 
 // Sets up the strings at `sample_rate` with default parameters.

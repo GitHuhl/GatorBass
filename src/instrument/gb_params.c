@@ -17,6 +17,7 @@ static const char *const STRING_SETS[] = { "Bass 4 (EADG)", "Bass 5 (BEADG)", "B
 static const char *const STRING_PICKS[] = { "Auto", "1", "2", "3", "4", "5", "6" };
 static const char *const PLAY_MODES[] = { "Poly", "Mono" };
 static const char *const LEGATO_MODES[] = { "Hammer-on", "Slide", "Re-pluck" };
+static const char *const VIB_MODES[] = { "Off", "Sharp", "Centered" };
 static const char *const TUNINGS[] = { "Standard", "Drop", "Half Down", "Whole Down", "Custom" };
 
 #define S(field) offsetof(GbParams, str) + offsetof(GbStringParams, field)
@@ -79,6 +80,15 @@ const GbParamInfo GB_PARAMS[] = {
     { 74, "string4_note",   "String 4",       "Tuning", 0, 127, 43, true, GB_FMT_NOTE, NULL, I(string_note[3]) },
     { 75, "string5_note",   "String 5",       "Tuning", 0, 127, 48, true, GB_FMT_NOTE, NULL, I(string_note[4]) },
     { 76, "string6_note",   "String 6",       "Tuning", 0, 127, 53, true, GB_FMT_NOTE, NULL, I(string_note[5]) },
+
+    { 80, "vib_mode",       "Vibrato",        "Vibrato", 0, 2, 1, true, GB_FMT_CHOICE, VIB_MODES, I(vib_mode) },
+    { 81, "vib_rate",       "Vibrato Rate",   "Vibrato", 0.5f, 12, 5.5f, false, GB_FMT_HZ, NULL, I(vib_rate) },
+    { 82, "vib_depth",      "Vibrato Depth",  "Vibrato", 0, 200, 40, false, GB_FMT_CENTS, NULL, I(vib_depth) },
+    { 83, "vib_amount",     "Vibrato Amount", "Vibrato", 0, 100, 0, false, GB_FMT_PERCENT, NULL, I(vib_amount) },
+    { 84, "vib_src",        "Vibrato Source", "Vibrato", -1, 128, 1, true, GB_FMT_SOURCE, NULL, I(vib_src) },
+    { 85, "vib_delay",      "Vibrato Delay",  "Vibrato", 0, 2000, 0, false, GB_FMT_MS, NULL, I(vib_delay) },
+    { 86, "vib_fade",       "Vibrato Fade-in", "Vibrato", 0, 2000, 150, false, GB_FMT_MS, NULL, I(vib_fade) },
+    { 87, "vib_humanize",   "Vibrato Humanize", "Vibrato", 0, 100, 30, false, GB_FMT_NUMBER, NULL, I(vib_humanize) },
 };
 const int GB_PARAM_COUNT = (int)(sizeof GB_PARAMS / sizeof GB_PARAMS[0]);
 
@@ -121,7 +131,7 @@ void gb_param_format(const GbParamInfo *info, float v, char *buf, size_t n) {
         case GB_FMT_PERCENT: snprintf(buf, n, "%d%%", (int)lroundf(v)); break;
         case GB_FMT_SECONDS: if (v < 1.0f) snprintf(buf, n, "%d ms", (int)lroundf(v * 1000.0f)); else snprintf(buf, n, "%.2f s", v); break;
         case GB_FMT_MS: snprintf(buf, n, "%d ms", (int)lroundf(v)); break;
-        case GB_FMT_HZ: if (v >= 1000.0f) snprintf(buf, n, "%.2f kHz", v / 1000.0f); else snprintf(buf, n, "%d Hz", (int)lroundf(v)); break;
+        case GB_FMT_HZ: if (v >= 1000.0f) snprintf(buf, n, "%.2f kHz", v / 1000.0f); else if (v < 20.0f) snprintf(buf, n, "%.1f Hz", v); else snprintf(buf, n, "%d Hz", (int)lroundf(v)); break;
         case GB_FMT_CENTS: snprintf(buf, n, "%+.1f c", v); break;
         case GB_FMT_DB: snprintf(buf, n, "%+.1f dB", v); break;
         case GB_FMT_SEMI: snprintf(buf, n, "%d st", (int)lroundf(v)); break;

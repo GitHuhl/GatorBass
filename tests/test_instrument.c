@@ -45,6 +45,34 @@ static double rms(double t0, double dur) {
     for (int i = a; i < a + n; i++) s += 0.5 * ((double)g_l[i] * g_l[i] + (double)g_r[i] * g_r[i]);
     return sqrt(s / n);
 }
+// Instantaneous pitch (cents from `ref`) between t0 and t1: the output lowpassed to its fundamental,
+// then the time between upward zero crossings (linearly interpolated). Writes min/max deviation.
+static void pitch_range(double t0, double t1, double ref, double *lo, double *hi) {
+    // Three cascaded 2-pole lowpasses at 1.3x the fundamental: only the fundamental is left.
+    double fc = ref * 1.3, w = 2 * M_PI * fc / SR, q = 0.7071, al = sin(w) / (2 * q), cw = cos(w), a0 = 1 + al;
+    double b0 = (1 - cw) / 2 / a0, b1 = (1 - cw) / a0, b2 = b0, a1 = -2 * cw / a0, a2 = (1 - al) / a0;
+    double x1[3] = {0}, x2[3] = {0}, y1[3] = {0}, y2[3] = {0}, prev = 0, last_cross = -1;
+    *lo = 1e9; *hi = -1e9;
+    int n = (int)(t1 * SR);
+    for (int i = 0; i < n; i++) {
+        double y = 0.5 * (g_l[i] + g_r[i]);
+        for (int st = 0; st < 3; st++) {
+            double x = y;
+            y = b0 * x + b1 * x1[st] + b2 * x2[st] - a1 * y1[st] - a2 * y2[st];
+            x2[st] = x1[st]; x1[st] = x; y2[st] = y1[st]; y1[st] = y;
+        }
+        if (prev < 0 && y >= 0) {
+            double t = (i - 1) + (-prev) / (y - prev);
+            if (last_cross >= 0 && i > t0 * SR) {
+                double c = 1200.0 * log2((SR / (t - last_cross)) / ref);
+                if (c < *lo) *lo = c;
+                if (c > *hi) *hi = c;
+            }
+            last_cross = t;
+        }
+        prev = y;
+    }
+}
 static double hz(int note) { return 440.0 * pow(2.0, (note - 69) / 12.0); }
 static void fresh(void) { gb_inst_init(&g_inst, (float)SR); }
 
@@ -93,6 +121,27 @@ int main(void) {
         run(ev, 1, 1.0);
         double fd = peak_freq(0.3, 0.6, hz(26));
         test_check(fabs(1200 * log2(fd / hz(26))) < 3.0 && g_inst.s[0].note == 26, "instrument/drop_d_sounds", "D1 on the dropped string: %.2f Hz (want %.2f)", fd, hz(26));
+    }
+    // Vibrato: Sharp never goes below the note and reaches Depth above it; Centered swings both
+    // ways; Delay holds it off; the mod wheel (the default source) brings it in.
+    {
+        double lo, hi, lo_c, hi_c, lo_d, hi_d, lo_w0, hi_w0, lo_w1, hi_w1;
+        #define VIB_SETUP(mode) fresh(); gb_param_set_key(&g_inst.p, "nonlinear", 0); gb_param_set_key(&g_inst.p, "pol_detune", 0); \
+            gb_param_set_key(&g_inst.p, "vib_mode", mode); gb_param_set_key(&g_inst.p, "vib_depth", 50); gb_param_set_key(&g_inst.p, "vib_rate", 5); \
+            gb_param_set_key(&g_inst.p, "vib_fade", 0); gb_param_set_key(&g_inst.p, "vib_humanize", 0); gb_param_set_key(&g_inst.p, "decay", 20);
+        Ev on[] = { {0.0, 0, 45, 100} };
+        VIB_SETUP(GB_VIB_SHARP); gb_param_set_key(&g_inst.p, "vib_amount", 100); run(on, 1, 2.0); pitch_range(0.3, 2.0, hz(45), &lo, &hi);
+        VIB_SETUP(GB_VIB_CENTERED); gb_param_set_key(&g_inst.p, "vib_amount", 100); run(on, 1, 2.0); pitch_range(0.3, 2.0, hz(45), &lo_c, &hi_c);
+        VIB_SETUP(GB_VIB_SHARP); gb_param_set_key(&g_inst.p, "vib_amount", 100); gb_param_set_key(&g_inst.p, "vib_delay", 1000);
+        run(on, 1, 2.0); pitch_range(0.2, 0.95, hz(45), &lo_d, &hi_d);
+        VIB_SETUP(GB_VIB_SHARP); run(on, 1, 2.0); pitch_range(0.3, 2.0, hz(45), &lo_w0, &hi_w0);
+        Ev wheel[] = { {0.0, 2, 1, 1.0f}, {0.0, 0, 45, 100} };
+        VIB_SETUP(GB_VIB_SHARP); run(wheel, 2, 2.0); pitch_range(0.3, 2.0, hz(45), &lo_w1, &hi_w1);
+        test_check(lo > -3.0 && hi > 42.0 && hi < 58.0, "instrument/vibrato/sharp_only", "Sharp, Depth 50 c: pitch %+.1f .. %+.1f c", lo, hi);
+        test_check(lo_c < -42.0 && hi_c > 42.0, "instrument/vibrato/centered", "Centered, Depth 50 c: pitch %+.1f .. %+.1f c", lo_c, hi_c);
+        test_check(hi_d - lo_d < 4.0, "instrument/vibrato/delay", "during a 1 s delay the pitch moved %+.1f .. %+.1f c", lo_d, hi_d);
+        test_check(hi_w0 - lo_w0 < 4.0 && hi_w1 > 42.0 && lo_w1 > -3.0, "instrument/vibrato/mod_wheel",
+                   "wheel down %+.1f .. %+.1f c; wheel up %+.1f .. %+.1f c", lo_w0, hi_w0, lo_w1, hi_w1);
     }
     // Poly: with A1 held, C2 (A string fret 3 when free) goes to the E string fret 8, and both
     // ring; a new note forced onto a ringing string replaces it.

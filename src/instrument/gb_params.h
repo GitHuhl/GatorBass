@@ -11,6 +11,7 @@
 typedef enum { GB_SET_BASS4 = 0, GB_SET_BASS5, GB_SET_BASS6, GB_SET_GUITAR6, GB_SET_COUNT } GbStringSet;
 typedef enum { GB_PLAY_POLY = 0, GB_PLAY_MONO, GB_PLAY_COUNT } GbPlayMode;
 typedef enum { GB_LEGATO_HAMMER = 0, GB_LEGATO_SLIDE, GB_LEGATO_REPLUCK, GB_LEGATO_COUNT } GbLegatoMode;
+typedef enum { GB_VIB_OFF = 0, GB_VIB_SHARP, GB_VIB_CENTERED, GB_VIB_COUNT } GbVibratoMode;
 typedef enum { GB_TUNING_STANDARD = 0, GB_TUNING_DROP, GB_TUNING_HALF_DOWN, GB_TUNING_WHOLE_DOWN, GB_TUNING_CUSTOM, GB_TUNING_COUNT } GbTuning;
 
 // Everything a GatorBass patch is.
@@ -27,6 +28,15 @@ typedef struct {
     float volume;         // -60..+12 dB
     float tuning;         // GbTuning: Standard / Drop / Half Down / Whole Down for the String Set, or Custom
     float string_note[6]; // Custom tuning: each string's open note (MIDI), string 1 = lowest
+    // Vibrato (per string, from its note-on)
+    float vib_mode;       // GbVibratoMode: Off, Sharp (a fretting finger: only ever raises the pitch), Centered
+    float vib_rate;       // 0.5-12 Hz
+    float vib_depth;      // 0-200 cents at full amount
+    float vib_amount;     // 0-100 %: always applied
+    float vib_src;        // -1 none, 0-127 CC, 128 aftertouch: adds to Amount live (default: mod wheel)
+    float vib_delay;      // 0-2000 ms after the note starts
+    float vib_fade;       // 0-2000 ms fade-in after the delay
+    float vib_humanize;   // 0-100: cycle-to-cycle variation of rate and depth
 } GbParams;
 
 typedef enum {

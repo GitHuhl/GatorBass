@@ -89,6 +89,7 @@ void gb_inst_set_sample_rate(GbInstrument *inst, float sample_rate) {
         gb_string_init(&inst->s[i].str, sample_rate, (unsigned int)i + 1u);
         inst->s[i].note = -1; inst->s[i].key_down = false; inst->s[i].sustained = false;
         inst->s[i].hz = inst->s[i].hz_target = 0.0f;
+        inst->s[i].rng = 0x51ED2701u * (unsigned int)(i + 1);
     }
     inst->nheld = 0; inst->mono_string = -1;
 }
@@ -102,6 +103,7 @@ void gb_inst_init(GbInstrument *inst, float sample_rate) {
 
 static void pluck(GbInstrument *inst, int str, int note, int velocity) {
     GbStringSlot *s = &inst->s[str];
+    s->vib_phase = 0.0f; s->vib_time = 0.0f; s->vib_rate_k = 1.0f; s->vib_depth_k = 1.0f;
     s->note = note; s->key_down = true; s->sustained = false; s->velocity = velocity;
     s->hz = s->hz_target = note_hz(note);
     gb_string_note_on(&s->str, &inst->p.str, s->hz, velocity, len_frac_for(inst, str, note), gauge_of(inst, str));
@@ -233,14 +235,46 @@ void gb_inst_process(GbInstrument *inst, float *out_l, float *out_r, int n) {
     float target_gain = GB_HEADROOM * powf(10.0f, inst->p.volume / 20.0f);
     float gain_k = 1.0f - expf(-1.0f / (0.01f * inst->sr));
 
+    // Vibrato. Sharp: a fretting finger pushes the string sideways, which can only raise its
+    // pitch -- the pitch swings between the note and Depth above it (a raised cosine starting at
+    // the note), never below. Centered: a sine around the note. Amount = the knob plus the live
+    // source, smoothed.
+    int vmode = (int)lroundf(inst->p.vib_mode);
+    int vsrc = (int)lroundf(inst->p.vib_src);
+    float vib_amt = inst->p.vib_amount / 100.0f + ((vsrc >= 0 && vsrc < 128) ? inst->cc[vsrc] : (vsrc == 128 ? inst->pressure : 0.0f));
+    vib_amt = vib_amt < 0.0f ? 0.0f : (vib_amt > 1.0f ? 1.0f : vib_amt);
+    float amt_k = 1.0f - expf(-1.0f / (0.01f * inst->sr));
+    float dt = 1.0f / inst->sr;
+    float vdelay = inst->p.vib_delay * 0.001f, vfade = inst->p.vib_fade * 0.001f;
+    float human = inst->p.vib_humanize / 100.0f;
+
     for (int i = 0; i < GB_MAX_STRINGS; i++) {
         GbStringSlot *s = &inst->s[i];
         if (gb_string_is_silent(&s->str)) continue;
         bool released = !s->key_down && !s->sustained;
-        float g = inst->gain, sm = inst->semis_smooth;
+        float g = inst->gain, sm = inst->semis_smooth, va = inst->vib_amt_smooth;
         for (int k = 0; k < n; k++) {
             sm += (semis - sm) * bend_k;
-            float pitch_mult = exp2f(sm * (1.0f / 12.0f));
+            va += (vib_amt - va) * amt_k;
+            float cents = 0.0f;
+            if (vmode != GB_VIB_OFF) {
+                s->vib_time += dt;
+                float env = s->vib_time <= vdelay ? 0.0f : (vfade > 0.0f ? fminf(1.0f, (s->vib_time - vdelay) / vfade) : 1.0f);
+                float depth = inst->p.vib_depth * va * env * s->vib_depth_k;
+                if (depth > 0.0f) {
+                    float c = cosf(6.2831853f * s->vib_phase);
+                    cents = (vmode == GB_VIB_SHARP) ? depth * 0.5f * (1.0f - c) : depth * sinf(6.2831853f * s->vib_phase);
+                }
+                s->vib_phase += inst->p.vib_rate * s->vib_rate_k * dt;
+                if (s->vib_phase >= 1.0f) { // a new cycle: humanize its rate and depth a little
+                    s->vib_phase -= 1.0f;
+                    s->rng = s->rng * 1664525u + 1013904223u; float r1 = (float)(s->rng >> 8) / 16777216.0f - 0.5f;
+                    s->rng = s->rng * 1664525u + 1013904223u; float r2 = (float)(s->rng >> 8) / 16777216.0f - 0.5f;
+                    s->vib_rate_k = 1.0f + 0.3f * human * r1;
+                    s->vib_depth_k = 1.0f + 0.5f * human * r2;
+                }
+            }
+            float pitch_mult = exp2f(sm * (1.0f / 12.0f) + cents * (1.0f / 1200.0f));
             if (s->hz != s->hz_target) {
                 s->hz *= powf(s->hz_target / s->hz, slide_k); // glide in pitch (log) space
                 if (fabsf(s->hz / s->hz_target - 1.0f) < 1e-5f) s->hz = s->hz_target;
@@ -253,5 +287,6 @@ void gb_inst_process(GbInstrument *inst, float *out_l, float *out_r, int n) {
     }
     // The smoothers advance once per block regardless of how many strings sound.
     inst->semis_smooth += (semis - inst->semis_smooth) * (1.0f - powf(1.0f - bend_k, (float)n));
+    inst->vib_amt_smooth += (vib_amt - inst->vib_amt_smooth) * (1.0f - powf(1.0f - amt_k, (float)n));
     inst->gain += (target_gain - inst->gain) * (1.0f - powf(1.0f - gain_k, (float)n));
 }
