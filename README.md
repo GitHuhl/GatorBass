@@ -1,0 +1,102 @@
+# GatorBass
+
+A physically modelled electric bass, as a CLAP plugin and a standalone app (Linux).
+
+Each string of the instrument is a digital waveguide string -- two polarizations, tuned exactly,
+with frequency-dependent loss, stiffness and tension modulation -- excited by a finger, pick, felt
+hammer, thumb slap, pop, noise burst or bow, and heard through magnetic (or ideal) pickups. Notes
+are placed on real strings and frets of a 4-, 5- or 6-string bass (or a guitar), so the same note
+sounds different higher up a thicker string, one string plays one note, and a Mono line can
+hammer on, pull off and slide along its string. A palm mute can be ridden live from the mod
+wheel, a foot controller or aftertouch.
+
+## Run it
+
+```bash
+nix run github:GitHuhl/GatorBass
+```
+
+That builds and starts the standalone: PipeWire audio (ALSA if PipeWire isn't available), and MIDI
+input from every connected keyboard (ALSA sequencer port `GatorBass:Input`). Useful options:
+
+| Option | What it does |
+| --- | --- |
+| `--set KEY=VALUE` | Set any parameter, by key, in its own units or labels: `--set exciter=Slap --set mute=40 --set "string_set=Bass 5"` |
+| `--preset FILE` / `--save-preset FILE` | Load / save every parameter as a plain `key=value` text file |
+| `--list-params` | Every parameter: key, name, group, range, default |
+| `--backend pipewire\|alsa`, `--device NAME` | Audio backend and device (ALSA PCM name, or PipeWire target node) |
+| `--no-midi` | Don't open the MIDI input |
+| `--render OUT.wav [--seconds N]` | Play a built-in demo bass line into a WAV file (no audio or MIDI device needed) |
+
+The plugin: `nix build github:GitHuhl/GatorBass#clap` leaves it at `result/lib/clap/gatorbass.clap`;
+copy or link it into `~/.clap/`.
+
+## Build from a checkout
+
+```bash
+nix-shell
+```
+
+```bash
+make
+```
+
+```bash
+make test
+```
+
+`make` builds `./gatorbass` and `./gatorbass.clap`. Outside Nix you need a C compiler, `pkg-config`,
+ALSA (`libasound2-dev`) and optionally PipeWire (`libpipewire-0.3-dev`); without PipeWire the
+standalone is ALSA-only.
+
+## Parameters
+
+All parameters live in one table (`src/instrument/gb_params.c`) shared by the plugin, the
+standalone and saved state. Groups:
+
+- **Excitation** -- Exciter (Pluck, Pick, Hammer, Noise, Bow, Slap, Pop), Hardness, Brightness,
+  Velocity > Brightness, Attack Noise, Plucking Position, Bow Pressure/Speed.
+- **String** -- Decay, Damping, Decay Key Track, Release (the damper at note-off), Stiffness,
+  Tension, String Type (Roundwound, Halfwound, Flatwound, Nylon), String Age.
+- **Pickups** -- Type (Magnetic or Displacement), Bridge and Neck positions, Blend, Resonance and
+  its Peak.
+- **Muting** -- Palm Mute, and Mute Source (Mod Wheel, Breath, Foot, Expression, any CC, or
+  Aftertouch) which adds to it live, click-free.
+- **Touch** -- Harmonic (touch the string at 1/2..1/9: flageolets), Harmonic Touch, Fret Buzz.
+- **Character** -- Polarization Detune and Coupling (beating, two-stage decay), Stereo Width, Body
+  and Body Size (an acoustic body; off for an electric).
+- **Instrument** -- String Set (Bass 4 EADG, Bass 5 BEADG, Bass 6 BEADGC, Guitar EADGBE), String
+  (Auto = lowest fret on a free string, or force 1-6), Play Mode (Poly: every string rings; Mono: one
+  line), Legato (Hammer-on, Slide, Re-pluck), Hammer-on Tap, Slide Time, Bend Range, Tune, Volume.
+
+MIDI: notes, velocity, pitch bend, sustain pedal (CC 64), all sound/notes off (CC 120/123), any CC
+or channel aftertouch as the Mute Source.
+
+## Layout
+
+| Path | What |
+| --- | --- |
+| `src/engine/` | `gb_string.c/.h`: one physical string (the model). No dependencies but libm. |
+| `src/instrument/` | `gb_params.c/.h`: the parameter table, value text, state format. `gb_instrument.c/.h`: strings, frets, note placement, legato, MIDI. |
+| `src/clap/` | The CLAP plugin. |
+| `src/standalone/` | The standalone app (PipeWire/ALSA audio, ALSA sequencer MIDI, offline render). |
+| `tests/` | `make test`: pass/fail checks plus golden fingerprints (`tests/golden.txt`). |
+| `third_party/clap/` | CLAP SDK headers (1.2.x, MIT). |
+
+## Tests
+
+`make test` runs:
+
+- `test_string` -- the model at 44.1, 48 and 96 kHz: tuning within a cent from B0 up, decay and
+  release times, the same sound at every rate, harmonic touch, palm mute (and moving it without
+  clicks), string types, hammer-ons, slap/pop, fretted-position tone, no built-in tremolo, and
+  stability with every control at its extremes.
+- `test_instrument` -- note placement on strings and frets, chords spreading over strings, one note
+  per string, Mono hammer-on/pull-off and slides, the sustain pedal, live muting, and parameter
+  state round trips.
+- `test_clap` -- loads `gatorbass.clap` as a host does: extensions, every parameter's info and text
+  round trip, sample-accurate notes (CLAP and MIDI), parameter events, and state save/load.
+- `test_standalone.sh` -- the standalone's `--render`, presets and argument checking.
+
+After an intended change to the sound, `make test-golden` rewrites `tests/golden.txt`; commit it with
+the change and say why it moved.

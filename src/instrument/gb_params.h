@@ -1,0 +1,76 @@
+// gb_params.h -- every GatorBass parameter in one table: its stable id, its key (for state files
+// and --set), its display name and group, its range and default, and how its value reads. The
+// CLAP plugin, the standalone and saved state all go through this table, so they can't disagree.
+#ifndef GB_PARAMS_H
+#define GB_PARAMS_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include "engine/gb_string.h"
+
+typedef enum { GB_SET_BASS4 = 0, GB_SET_BASS5, GB_SET_BASS6, GB_SET_GUITAR6, GB_SET_COUNT } GbStringSet;
+typedef enum { GB_PLAY_POLY = 0, GB_PLAY_MONO, GB_PLAY_COUNT } GbPlayMode;
+typedef enum { GB_LEGATO_HAMMER = 0, GB_LEGATO_SLIDE, GB_LEGATO_REPLUCK, GB_LEGATO_COUNT } GbLegatoMode;
+
+// Everything a GatorBass patch is.
+typedef struct {
+    GbStringParams str;   // the strings' sound (shared by every string of the instrument)
+    float string_set;     // GbStringSet
+    float string_pick;    // 0 = Auto (lowest fret on a free string), 1-6 = play on that string (1 = lowest)
+    float play_mode;      // GbPlayMode: Poly (every string rings) or Mono (one line, with legato)
+    float legato_mode;    // GbLegatoMode: what an overlapping note does in Mono
+    float slide_time;     // 10-1000 ms: Slide legato's glide time
+    float bend_range;     // 0-12 semitones
+    float tune;           // -100..100 cents
+    float mute_src;       // -1 = none, 0-127 = MIDI CC number, 128 = channel aftertouch: adds to Mute live
+    float volume;         // -60..+12 dB
+} GbParams;
+
+typedef enum {
+    GB_FMT_NUMBER,   // plain number
+    GB_FMT_PERCENT,  // "18%"
+    GB_FMT_SECONDS,  // "250 ms" / "4.00 s"
+    GB_FMT_MS,       // "120 ms"
+    GB_FMT_HZ,       // "3.5 kHz"
+    GB_FMT_CENTS,    // "+1.5 c"
+    GB_FMT_DB,       // "-6.0 dB"
+    GB_FMT_SEMI,     // "2 st"
+    GB_FMT_CHOICE,   // one of `choices`
+    GB_FMT_NODE,     // "Off" / "1/3"
+    GB_FMT_SOURCE,   // "Off" / "CC 7" / "Mod Wheel" / "Aftertouch"
+} GbParamFmt;
+
+typedef struct {
+    unsigned int id;          // stable across versions (CLAP param id, state key fallback)
+    const char *key;          // stable machine name ("decay", "pickup_mix", ...)
+    const char *name;         // display name
+    const char *group;        // display group ("String", "Pickups", ...)
+    float min, max, def;
+    bool stepped;             // integer steps (choices, counts)
+    GbParamFmt fmt;
+    const char *const *choices; // GB_FMT_CHOICE labels, (max - min + 1) of them
+    size_t offset;            // into GbParams
+} GbParamInfo;
+
+extern const GbParamInfo GB_PARAMS[];
+extern const int GB_PARAM_COUNT;
+
+const GbParamInfo *gb_param_by_id(unsigned int id);
+const GbParamInfo *gb_param_by_key(const char *key);
+float *gb_param_ptr(GbParams *p, const GbParamInfo *info);
+void gb_params_default(GbParams *p);
+// Sets a parameter, clamped (and rounded when stepped). Returns false for an unknown key.
+bool gb_param_set_key(GbParams *p, const char *key, float value);
+void gb_param_set(GbParams *p, const GbParamInfo *info, float value);
+// Formats a value for display ("18%", "Slap", ...).
+void gb_param_format(const GbParamInfo *info, float value, char *buf, size_t n);
+// Parses display text back into a value (a choice label, or a number with or without its unit).
+bool gb_param_parse(const GbParamInfo *info, const char *text, float *out);
+
+// State: "key=value" lines, one per parameter, under a "GatorBass <version>" header line. Unknown
+// keys are ignored and missing ones keep their defaults, so state survives added parameters.
+// Returns the bytes written (excluding the NUL), or what it would need if `n` is too small.
+size_t gb_params_save(const GbParams *p, char *buf, size_t n);
+bool gb_params_load(GbParams *p, const char *text);
+
+#endif // GB_PARAMS_H
