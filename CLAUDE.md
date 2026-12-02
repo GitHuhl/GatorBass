@@ -16,3 +16,10 @@ Physically modelled electric bass: CLAP plugin + standalone, C (gnu11), Linux.
 - Audio thread: no allocation, no locks, no I/O. In the plugin, only the audio thread writes
   `inst->p`; the main thread goes through the atomics in `gb_clap.c`.
 - Don't name commercial products in code, comments, commits or PRs.
+
+## Design requirements for upcoming features
+
+- Vibrato: any vibrato feature (LFO, modulation, MIDI-controlled) must offer an "only sharp"
+  setting, like a real fretted string: a finger bends the string, which can only raise its
+  pitch, so the pitch swings between the note and above it, never below. (A centered vibrato
+  can be offered too, but only-sharp must be available.)
