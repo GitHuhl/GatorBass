@@ -13,6 +13,7 @@ typedef enum { GB_PLAY_POLY = 0, GB_PLAY_MONO, GB_PLAY_COUNT } GbPlayMode;
 typedef enum { GB_LEGATO_HAMMER = 0, GB_LEGATO_SLIDE, GB_LEGATO_REPLUCK, GB_LEGATO_COUNT } GbLegatoMode;
 typedef enum { GB_MIDI_OMNI = 0, GB_MIDI_PER_STRING, GB_MIDI_MODE_COUNT } GbMidiMode;
 typedef enum { GB_ORDER_LOW_FIRST = 0, GB_ORDER_HIGH_FIRST } GbChannelOrder;
+typedef enum { GB_ART_NORMAL = 0, GB_ART_FINGER, GB_ART_PICK, GB_ART_SLAP, GB_ART_POP, GB_ART_MUTED, GB_ART_HARMONIC, GB_ART_DEAD, GB_ART_COUNT } GbArticulation;
 typedef enum { GB_VIB_OFF = 0, GB_VIB_SHARP, GB_VIB_CENTERED, GB_VIB_COUNT } GbVibratoMode;
 typedef enum { GB_TUNING_STANDARD = 0, GB_TUNING_DROP, GB_TUNING_HALF_DOWN, GB_TUNING_WHOLE_DOWN, GB_TUNING_CUSTOM, GB_TUNING_COUNT } GbTuning;
 
@@ -44,6 +45,11 @@ typedef struct {
                           //     -- opt-in, only for MIDI guitars/basses that send each string on its own channel
     float midi_base_ch;   // 1-16: the channel of the first string
     float midi_order;     // GbChannelOrder: is the first string the lowest or the highest?
+    // Articulations
+    float ks_on;          // 0/1: keyswitches (GB_ART_COUNT keys from ks_base select a GbArticulation, latching)
+    float ks_base;        // MIDI note of the first keyswitch (Normal); default C0, below a 5-string's low B
+    float pop_vel;        // 1-128: a Slap at or above this velocity becomes a Pop (128 = off)
+    float ghost_vel;      // 0-127: notes at or below this velocity are dead (ghost) notes (0 = off)
 } GbParams;
 
 typedef enum {

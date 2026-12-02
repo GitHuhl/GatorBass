@@ -18,6 +18,7 @@ static const char *const STRING_PICKS[] = { "Auto", "1", "2", "3", "4", "5", "6"
 static const char *const PLAY_MODES[] = { "Poly", "Mono" };
 static const char *const LEGATO_MODES[] = { "Hammer-on", "Slide", "Re-pluck" };
 static const char *const VIB_MODES[] = { "Off", "Sharp", "Centered" };
+static const char *const OFF_ON[] = { "Off", "On" };
 static const char *const MIDI_MODES[] = { "Omni", "Channel per String" };
 static const char *const MIDI_ORDERS[] = { "Lowest string first", "Highest string first" };
 static const char *const TUNINGS[] = { "Standard", "Drop", "Half Down", "Whole Down", "Custom" };
@@ -94,6 +95,10 @@ const GbParamInfo GB_PARAMS[] = {
 
     { 90, "midi_mode",      "MIDI Mode",      "MIDI", 0, 1, 0, true, GB_FMT_CHOICE, MIDI_MODES, I(midi_mode) },
     { 91, "midi_base_ch",   "First String Channel", "MIDI", 1, 16, 1, true, GB_FMT_NUMBER, NULL, I(midi_base_ch) },
+    { 100, "ks_on",         "Keyswitches",    "Articulation", 0, 1, 1, true, GB_FMT_CHOICE, OFF_ON, I(ks_on) },
+    { 101, "ks_base",       "Keyswitch Start", "Articulation", 0, 120, 12, true, GB_FMT_NOTE, NULL, I(ks_base) },
+    { 102, "pop_vel",       "Slap to Pop Velocity", "Articulation", 1, 128, 128, true, GB_FMT_NUMBER, NULL, I(pop_vel) },
+    { 103, "ghost_vel",     "Ghost Note Velocity", "Articulation", 0, 127, 0, true, GB_FMT_NUMBER, NULL, I(ghost_vel) },
     { 92, "midi_order",     "Channel Order",  "MIDI", 0, 1, 1, true, GB_FMT_CHOICE, MIDI_ORDERS, I(midi_order) },
 };
 const int GB_PARAM_COUNT = (int)(sizeof GB_PARAMS / sizeof GB_PARAMS[0]);

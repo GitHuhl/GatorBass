@@ -28,6 +28,9 @@ typedef struct {
     // Channel per String: this string's own pitch bend (-1..1) and aftertouch (0..1)
     float bend, pressure;
     float semis_sm;     // smoothed bend + tune for this string (semitones)
+    int artic;          // GbArticulation this note was played with
+    int harm_node;      // Harmonic: the node touched (2-6), 0 = none
+    int harm_left;      // samples the harmonic touch still rests on the string
 } GbStringSlot;
 
 typedef struct {
@@ -45,6 +48,7 @@ typedef struct {
     bool sustain;
     float gain;                    // smoothed output gain
     float vib_amt_smooth;          // smoothed vibrato amount (0..1)
+    int artic;                     // the current (latched) articulation, GbArticulation
 } GbInstrument;
 
 // Sets up the strings at `sample_rate` with default parameters.
@@ -69,6 +73,9 @@ void gb_inst_all_notes_off(GbInstrument *inst);
 
 // Renders n stereo samples, added to out_l/out_r (which the caller clears).
 void gb_inst_process(GbInstrument *inst, float *out_l, float *out_r, int n);
+
+// The articulation a keyswitch latched (GbArticulation).
+static inline int gb_inst_articulation(const GbInstrument *inst) { return inst->artic; }
 
 // Which string (0 = lowest) and fret a note would land on right now; for tests and display.
 int gb_inst_place(const GbInstrument *inst, int note, int *fret);

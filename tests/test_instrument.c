@@ -166,6 +166,60 @@ int main(void) {
         GbParams d; gb_params_default(&d);
         test_check((int)d.midi_mode == GB_MIDI_OMNI, "instrument/midi/omni_by_default", "MIDI Mode defaults to %d", (int)d.midi_mode);
     }
+    // Articulations (keyswitches from C0 = 12: Normal, Finger, Pick, Slap, Pop, Muted, Harmonic, Dead).
+    {
+        // A keyswitch latches and makes no sound.
+        fresh();
+        Ev ks[] = { {0.0, 0, 15, 100}, {0.1, 1, 15, 0} };
+        run(ks, 2, 0.5);
+        double silent = rms(0.0, 0.5);
+        int latched = gb_inst_articulation(&g_inst);
+        // Harmonic: E2 (40) is the E string's octave harmonic (node 2), B2 (47) its octave+fifth
+        // (node 3); each sounds its pitch with the open string's fundamental gone.
+        double h2_ratio, h3_ratio; int h2_str, h3_node;
+        fresh();
+        Ev harm[] = { {0.0, 0, 18, 100}, {0.0, 1, 18, 0}, {0.05, 0, 40, 100} };
+        run(harm, 3, 1.0);
+        h2_str = g_inst.s[0].note == 40 ? 0 : -1;
+        h2_ratio = mag_at(0.3, 0.5, hz(28)) / mag_at(0.3, 0.5, hz(40));
+        fresh();
+        Ev harm3[] = { {0.0, 0, 18, 100}, {0.0, 1, 18, 0}, {0.05, 0, 47, 100} };
+        run(harm3, 3, 1.0);
+        h3_node = g_inst.s[0].harm_node;
+        h3_ratio = mag_at(0.3, 0.5, hz(28)) / mag_at(0.3, 0.5, hz(47));
+        test_check(silent == 0.0 && latched == GB_ART_SLAP, "instrument/artic/keyswitch_latches", "keyswitch output rms %g, latched %d (want %d)", silent, latched, GB_ART_SLAP);
+        test_check(h2_str == 0 && h2_ratio < 0.1 && h3_node == 3 && h3_ratio < 0.1, "instrument/artic/harmonics",
+                   "E2 harmonic on string %d, fundamental/harmonic %.3f; B2 node %d, ratio %.3f", h2_str, h2_ratio, h3_node, h3_ratio);
+        // Muted and dead notes die much sooner than a normal one.
+        double lvl[3]; int keys[3] = { 12, 17, 19 }; // Normal, Muted, Dead
+        for (int k = 0; k < 3; k++) {
+            fresh();
+            Ev ev[] = { {0.0, 0, keys[k], 100}, {0.0, 1, keys[k], 0}, {0.05, 0, 33, 100} };
+            run(ev, 3, 1.0);
+            lvl[k] = rms(0.5, 0.1) / rms(0.06, 0.05);
+        }
+        test_check(lvl[1] < lvl[0] * 0.1 && lvl[2] < lvl[1], "instrument/artic/muted_and_dead",
+                   "level at 0.5 s vs the attack: normal %.4f, muted %.5f, dead %.6f", lvl[0], lvl[1], lvl[2]);
+        // Velocity rules: Slap at or above Pop Velocity pops; at or below Ghost Velocity is dead.
+        fresh();
+        gb_param_set_key(&g_inst.p, "play_mode", GB_PLAY_POLY);
+        gb_param_set_key(&g_inst.p, "pop_vel", 100);
+        gb_param_set_key(&g_inst.p, "ghost_vel", 30);
+        gb_inst_note_on(&g_inst, 15, 100); // Slap
+        gb_inst_note_on(&g_inst, 28, 110); int a_hard = g_inst.s[0].artic;
+        gb_inst_note_on(&g_inst, 33, 80);  int a_mid = g_inst.s[1].artic;
+        gb_inst_note_on(&g_inst, 38, 20);  int a_soft = g_inst.s[2].artic;
+        test_check(a_hard == GB_ART_POP && a_mid == GB_ART_SLAP && a_soft == GB_ART_DEAD, "instrument/artic/velocity",
+                   "Slap at velocity 110 -> %d (pop %d), 80 -> %d (slap %d), 20 -> %d (dead %d)", a_hard, GB_ART_POP, a_mid, GB_ART_SLAP, a_soft, GB_ART_DEAD);
+        // Keyswitches off: those keys are ordinary notes.
+        fresh();
+        gb_param_set_key(&g_inst.p, "ks_on", 0);
+        Ev low[] = { {0.0, 0, 26, 100} }; // D1 is below a 4-string's E, still plays (open E): any sound proves it isn't swallowed
+        run(low, 1, 0.3);
+        double sound = rms(0.05, 0.2);
+        gb_inst_note_on(&g_inst, 15, 100);
+        test_check(sound > 0.01 && gb_inst_articulation(&g_inst) == GB_ART_NORMAL, "instrument/artic/keyswitches_off", "rms %.4f, articulation %d", sound, gb_inst_articulation(&g_inst));
+    }
     // Poly: with A1 held, C2 (A string fret 3 when free) goes to the E string fret 8, and both
     // ring; a new note forced onto a ringing string replaces it.
     {

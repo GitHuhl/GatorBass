@@ -513,7 +513,7 @@ float gb_string_process(GbString *s, const GbStringParams *sp, float hz, bool re
     float hamt = clamp01(sp->harmonic_amt / 100.0f);
     if (node >= 2 && hamt > 0.0f) {
         float xh = 1.0f / (float)node;
-        for (int p = 0; p < npol; p++) pol_damp_at(&s->pol[p], w, half, xh, 0.25f * hamt);
+        for (int p = 0; p < npol; p++) pol_damp_at(&s->pol[p], w, half, xh, 0.5f * hamt); // a firm touch stops the node within a few passes
     }
     // Fret buzz: the Fret Buzz control, plus the rattle right after a slap or pop (snap_env),
     // whichever brings the fret closer.

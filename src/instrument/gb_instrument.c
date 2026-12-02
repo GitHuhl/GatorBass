@@ -101,13 +101,80 @@ void gb_inst_init(GbInstrument *inst, float sample_rate) {
     inst->gain = GB_HEADROOM;
 }
 
+// --- Articulations ---
+// A string's sound for the note it plays: the shared controls, with its articulation on top.
+static void slot_params(const GbInstrument *inst, const GbStringSlot *s, GbStringParams *sp) {
+    *sp = inst->p.str;
+    switch (s->artic) {
+        case GB_ART_FINGER: sp->exciter = GB_EXC_PLUCK; break;
+        case GB_ART_PICK:   sp->exciter = GB_EXC_PICK; break;
+        case GB_ART_SLAP:   sp->exciter = GB_EXC_SLAP; break;
+        case GB_ART_POP:    sp->exciter = GB_EXC_POP; break;
+        case GB_ART_MUTED:  sp->mute = fmaxf(sp->mute, 70.0f); break;    // palm-muted note
+        case GB_ART_DEAD:   sp->mute = 100.0f; break;                    // fretting hand resting on the string
+        case GB_ART_HARMONIC:
+            // A finger touches the node while the string is plucked, then lifts: the fundamental is
+            // gone and the harmonic rings on.
+            if (s->harm_left > 0) { sp->harmonic_node = (float)s->harm_node; sp->harmonic_amt = 100.0f; }
+            else sp->harmonic_node = 0.0f;
+            break;
+        default: break;
+    }
+}
+
+// The articulation a new note gets: the latched one, then the velocity rules (a hard Slap pops;
+// a soft enough note is a ghost/dead note).
+static int choose_articulation(const GbInstrument *inst, int velocity) {
+    int art = inst->artic;
+    bool slap = art == GB_ART_SLAP || (art == GB_ART_NORMAL && (int)lroundf(inst->p.str.exciter) == GB_EXC_SLAP);
+    if (slap && velocity >= (int)lroundf(inst->p.pop_vel)) art = GB_ART_POP;
+    if (inst->p.ghost_vel >= 1.0f && velocity <= (int)lroundf(inst->p.ghost_vel)) art = GB_ART_DEAD;
+    return art;
+}
+
+// Natural harmonics: touching 1/n of an open string sounds partial n, which is this many
+// semitones above it.
+static const int HARM_NODES[5] = { 2, 3, 4, 5, 6 };
+static const int HARM_SEMIS[5] = { 12, 19, 24, 28, 31 };
+// Finds the string whose natural harmonic is `note` (lowest node first, a free string preferred).
+static bool harmonic_place(const GbInstrument *inst, int note, int *str, int *node) {
+    int n = COUNT[set_of(inst)];
+    for (int pass = 0; pass < 2; pass++)
+        for (int h = 0; h < 5; h++)
+            for (int i = 0; i < n; i++) {
+                if (pass == 0 && inst->s[i].key_down) continue;
+                if (open_note(inst, i) + HARM_SEMIS[h] == note) { *str = i; *node = HARM_NODES[h]; return true; }
+            }
+    return false;
+}
+
+// Keyswitch keys select an articulation (latching) and never sound. True if `note` was one.
+static bool keyswitch(GbInstrument *inst, int note, bool on) {
+    if (inst->p.ks_on < 0.5f) return false;
+    int k = note - (int)lroundf(inst->p.ks_base);
+    if (k < 0 || k >= GB_ART_COUNT) return false;
+    if (on) inst->artic = k;
+    return true;
+}
+
+static void pluck_at(GbInstrument *inst, int str, int note, int velocity, int art, int harm_node);
 static void pluck(GbInstrument *inst, int str, int note, int velocity) {
+    pluck_at(inst, str, note, velocity, choose_articulation(inst, velocity), 0);
+}
+
+static void pluck_at(GbInstrument *inst, int str, int note, int velocity, int art, int harm_node) {
     GbStringSlot *s = &inst->s[str];
+    s->artic = art; s->harm_node = harm_node;
+    s->harm_left = harm_node ? (int)(0.15f * inst->sr) : 0; // the touching finger lifts after ~150 ms
     s->vib_phase = 0.0f; s->vib_time = 0.0f; s->vib_rate_k = 1.0f; s->vib_depth_k = 1.0f;
     s->note = note; s->key_down = true; s->sustained = false; s->velocity = velocity;
-    s->hz = s->hz_target = note_hz(note);
+    // A harmonic is the open string plucked while touched at a node: it vibrates at the open
+    // string's pitch and the touch leaves partial n (`note`).
+    int fretted = harm_node ? open_note(inst, str) : note;
+    s->hz = s->hz_target = note_hz(fretted);
     s->semis_sm = (inst->bend + s->bend) * inst->p.bend_range + inst->p.tune / 100.0f; // starts at the current bend, no glide in
-    gb_string_note_on(&s->str, &inst->p.str, s->hz, velocity, len_frac_for(inst, str, note), gauge_of(inst, str));
+    GbStringParams sp; slot_params(inst, s, &sp);
+    gb_string_note_on(&s->str, &sp, s->hz, velocity, len_frac_for(inst, str, fretted), gauge_of(inst, str));
 }
 
 static void stop_other_strings(GbInstrument *inst, int keep) {
@@ -126,11 +193,12 @@ static void legato_to(GbInstrument *inst, int str, int note, int velocity) {
     s->note = note; s->key_down = true; s->sustained = false;
     if (mode == GB_LEGATO_REPLUCK) { pluck(inst, str, note, velocity); return; }
     s->hz_target = note_hz(note);
+    GbStringParams sp; slot_params(inst, s, &sp);
     if (mode == GB_LEGATO_SLIDE) {
-        gb_string_legato(&s->str, &inst->p.str, s->hz, velocity, len_frac_for(inst, str, note), 0);
+        gb_string_legato(&s->str, &sp, s->hz, velocity, len_frac_for(inst, str, note), 0);
     } else {
         s->hz = s->hz_target;
-        gb_string_legato(&s->str, &inst->p.str, s->hz, velocity, len_frac_for(inst, str, note), note > from ? 1 : 2);
+        gb_string_legato(&s->str, &sp, s->hz, velocity, len_frac_for(inst, str, note), note > from ? 1 : 2);
     }
 }
 
@@ -166,6 +234,7 @@ static bool per_string(const GbInstrument *inst) { return (int)lroundf(inst->p.m
 
 void gb_inst_note_on_ch(GbInstrument *inst, int channel, int note, int velocity) {
     if (!per_string(inst)) { gb_inst_note_on(inst, note, velocity); return; }
+    if (velocity > 0 && keyswitch(inst, note, true)) return;
     if (velocity <= 0) { gb_inst_note_off_ch(inst, channel, note); return; }
     int str = channel_string(inst, channel);
     if (str >= 0) pluck(inst, str, note, velocity); // that string, whatever fret the note needs
@@ -173,6 +242,7 @@ void gb_inst_note_on_ch(GbInstrument *inst, int channel, int note, int velocity)
 
 void gb_inst_note_off_ch(GbInstrument *inst, int channel, int note) {
     if (!per_string(inst)) { gb_inst_note_off(inst, note); return; }
+    if (keyswitch(inst, note, false)) return;
     int str = channel_string(inst, channel);
     if (str >= 0 && inst->s[str].note == note && inst->s[str].key_down) {
         inst->s[str].key_down = false;
@@ -199,6 +269,17 @@ void gb_inst_midi(GbInstrument *inst, unsigned char status, unsigned char d1, un
 
 void gb_inst_note_on(GbInstrument *inst, int note, int velocity) {
     if (velocity <= 0) { gb_inst_note_off(inst, note); return; }
+    if (keyswitch(inst, note, true)) return;
+    // Harmonic: on the string where `note` is a natural harmonic, if there is one.
+    if (choose_articulation(inst, velocity) == GB_ART_HARMONIC) {
+        int hs, hn;
+        if (harmonic_place(inst, note, &hs, &hn)) {
+            if ((int)lroundf(inst->p.play_mode) == GB_PLAY_MONO) { held_push(inst, note, velocity); stop_other_strings(inst, hs); inst->mono_string = hs; }
+            pluck_at(inst, hs, note, velocity, GB_ART_HARMONIC, hn);
+            inst->s[hs].note = note;
+            return;
+        }
+    }
     if ((int)lroundf(inst->p.play_mode) == GB_PLAY_MONO) {
         int str = inst->mono_string;
         bool line = inst->nheld > 0 && str >= 0 && inst->s[str].key_down && !gb_string_is_silent(&inst->s[str].str);
@@ -220,6 +301,7 @@ static void release_slot(GbInstrument *inst, GbStringSlot *s) {
 }
 
 void gb_inst_note_off(GbInstrument *inst, int note) {
+    if (keyswitch(inst, note, false)) return;
     if ((int)lroundf(inst->p.play_mode) == GB_PLAY_MONO) {
         held_remove(inst, note);
         int str = inst->mono_string;
@@ -305,6 +387,7 @@ void gb_inst_process(GbInstrument *inst, float *out_l, float *out_r, int n) {
         float vib_amt = inst->p.vib_amount / 100.0f + ((vsrc >= 0 && vsrc < 128) ? inst->cc[vsrc] : (vsrc == 128 ? press : 0.0f));
         vib_amt = vib_amt < 0.0f ? 0.0f : (vib_amt > 1.0f ? 1.0f : vib_amt);
         float g = inst->gain, sm = s->semis_sm, va = inst->vib_amt_smooth;
+        GbStringParams sp; slot_params(inst, s, &sp);
         for (int k = 0; k < n; k++) {
             sm += (semis - sm) * bend_k;
             va += (vib_amt - va) * amt_k;
@@ -331,8 +414,9 @@ void gb_inst_process(GbInstrument *inst, float *out_l, float *out_r, int n) {
                 s->hz *= powf(s->hz_target / s->hz, slide_k); // glide in pitch (log) space
                 if (fabsf(s->hz / s->hz_target - 1.0f) < 1e-5f) s->hz = s->hz_target;
             }
+            if (s->harm_left > 0 && --s->harm_left == 0) slot_params(inst, s, &sp); // the finger lifts
             float l, r;
-            gb_string_process(&s->str, &inst->p.str, s->hz * pitch_mult, released, mute_ext, &l, &r);
+            gb_string_process(&s->str, &sp, s->hz * pitch_mult, released, mute_ext, &l, &r);
             g += (target_gain - g) * gain_k;
             out_l[k] += l * g; out_r[k] += r * g;
         }
