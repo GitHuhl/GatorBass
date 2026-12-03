@@ -1,7 +1,7 @@
 // test_string.c -- the string model on its own (src/engine/gb_string.c), at 44.1, 48 and 96 kHz:
 // tuning across the bass range and beyond, decay and release times, the same sound at every
 // sample rate, the harmonic-node touch, the palm mute (and moving it without clicks), string
-// materials, hammer-ons, slap and pop, the fretted-position tone, no built-in tremolo, and every
+// materials, hammer-ons, slap and pop, re-plucking a ringing string, the fretted-position tone, no built-in tremolo, and every
 // exciter stable with every control at its minimum and maximum. Pass/fail checks only.
 #include "engine/gb_string.h"
 #include "test_common.h"
@@ -139,6 +139,52 @@ static void check_rate_consistency(void) {
     double lmax = fmax(lvl[0], fmax(lvl[1], lvl[2])), lmin = fmin(lvl[0], fmin(lvl[1], lvl[2]));
     test_check(tmax < tmin * 1.1 && lmax < lmin * 1.1, "string/sample_rate_consistency",
                "T60 %.2f/%.2f/%.2f s, level %.3f/%.3f/%.3f at 44.1/48/96 kHz", t60[0], t60[1], t60[2], lvl[0], lvl[1], lvl[2]);
+}
+
+// Struck exciters (hammer, slap) sound at the same level at every rate: within 10%.
+static void check_struck_rate_consistency(void) {
+    const float rates[3] = { 44100.0f, 48000.0f, 96000.0f };
+    const int exc[2] = { GB_EXC_HAMMER, GB_EXC_SLAP };
+    const char *names[2] = { "hammer", "slap" };
+    for (int e = 0; e < 2; e++) {
+        double lvl[3];
+        for (int k = 0; k < 3; k++) {
+            g_sr = rates[k];
+            GbStringParams sp; gb_string_default_params(&sp); sp.exciter = (float)exc[e];
+            render(&sp, 55.0, S(1.0), N_MAX, 100);
+            lvl[k] = rms(0, S(1.0));
+        }
+        double lmax = fmax(lvl[0], fmax(lvl[1], lvl[2])), lmin = fmin(lvl[0], fmin(lvl[1], lvl[2]));
+        char name[96]; snprintf(name, sizeof name, "string/%s_rate_consistency", names[e]);
+        test_check(lmax < lmin * 1.1, name, "level %.3f/%.3f/%.3f at 44.1/48/96 kHz", lvl[0], lvl[1], lvl[2]);
+    }
+}
+
+// Re-plucking a string that is still ringing (same note, a few frets up, an octave up) is no
+// brighter than a fresh pluck of the new note: no click from what was ringing.
+static double hf_after(const GbStringParams *sp, double f1, double f2, float lf2) {
+    float l, r, prev = 0.0f; double hf = 0;
+    gb_string_init(&g_s, g_sr, 1);
+    if (f1 > 0) {
+        gb_string_note_on(&g_s, sp, (float)f1, 100, 1.0f, 0.8f);
+        for (int i = 0; i < S(0.5); i++) prev = gb_string_process(&g_s, sp, (float)f1, false, 0.0f, &l, &r);
+    }
+    gb_string_note_on(&g_s, sp, (float)f2, 100, lf2, 0.8f);
+    for (int i = 0; i < S(0.2); i++) { float m = gb_string_process(&g_s, sp, (float)f2, false, 0.0f, &l, &r); hf += (m - prev) * (m - prev); prev = m; }
+    return hf;
+}
+static void check_repluck(float sr) {
+    g_sr = sr;
+    GbStringParams sp; gb_string_default_params(&sp);
+    const double to[3] = { 41.2, 49.0, 82.4 };
+    const float lf[3] = { 1.0f, 0.84f, 0.5f };
+    double worst = 0; int wi = 0;
+    for (int k = 0; k < 3; k++) {
+        double ratio = hf_after(&sp, 41.2, to[k], lf[k]) / hf_after(&sp, 0, to[k], lf[k]);
+        if (ratio > worst) { worst = ratio; wi = k; }
+    }
+    char name[96]; snprintf(name, sizeof name, "string/%gk/repluck_no_click", sr / 1000);
+    test_check(worst < 1.5, name, "re-pluck to %.1f Hz has %.1fx a fresh pluck's high-frequency energy", to[wi], worst);
 }
 
 static void check_instrument_features(void) {
@@ -302,6 +348,10 @@ int main(void) {
     check_rate(48000.0f);
     check_rate(96000.0f);
     check_rate_consistency();
+    check_struck_rate_consistency();
+    check_repluck(44100.0f);
+    check_repluck(48000.0f);
+    check_repluck(96000.0f);
     check_instrument_features();
     check_extremes();
     return test_exit_code();

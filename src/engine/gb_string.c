@@ -244,6 +244,15 @@ static void update_coeffs(GbString *s, const GbStringParams *sp, float hz) {
     s->pk_a1 = -2.0f * cw / a0; s->pk_a2 = (1.0f - alpha) / a0;
 }
 
+// Scales what a polarization holds -- its line and the loop filters' memory with it. Scaling the
+// line alone left the loss and stiffness filters holding the old amplitude: a step fed back into
+// the loop, heard as a bright click on every re-pluck of a ringing string.
+static void pol_scale(GbStringPol *P, float g) {
+    for (int i = 0; i < GB_LINE_LEN; i++) P->line[i] *= g;
+    P->loss_y1 *= g;
+    for (int st = 0; st < GB_DISP_STAGES; st++) { P->disp_x1[st] *= g; P->disp_y1[st] *= g; }
+}
+
 // --- Note-on excitation ---
 // Triangular displacement peaking at x0 (rounded by a forward-backward one-pole along the string,
 // `width` samples wide), added into both travelling waves.
@@ -288,7 +297,7 @@ static void excite(GbString *s, const GbStringParams *sp, int velocity, bool fre
     s->choked = false;
     s->snap_env = 0.0f;
     if (!fresh && type != GB_EXC_BOW) {
-        for (int p = 0; p < 2; p++) for (int i = 0; i < GB_LINE_LEN; i++) s->pol[p].line[i] *= 0.35f;
+        for (int p = 0; p < 2; p++) pol_scale(&s->pol[p], 0.35f);
     }
     s->exc_t = 0; s->exc_len = 0; s->exc_amp = 0.0f; s->hammer_on = false;
 
@@ -409,14 +418,14 @@ static void pickup_resync(GbString *s, const GbStringParams *sp) {
 }
 
 // Mono-legato hammer-on (1) / pull-off (2) on a sounding string. The pitch has already moved (the
-// voice's frequency was set straight to the new note, and the loop length crossfades). A hammer-on
+// voice's frequency was set straight to the new note, and the loop was resampled to it). A hammer-on
 // is a fingertip landing on the fret: a short tap right by it that also takes a little energy out
 // of what was ringing. A pull-off is the finger leaving the fret sideways: a small pluck near it.
 static void legato_event(GbString *s, const GbStringParams *sp, int event, int velocity) {
     float amt = clamp01(sp->legato_amt / 100.0f) * (0.3f + 0.7f * clamp01((float)velocity / 127.0f));
     if (amt <= 0.0f) return;
     int npol = s->pol2_on ? 2 : 1;
-    for (int p = 0; p < npol; p++) for (int i = 0; i < GB_LINE_LEN; i++) s->pol[p].line[i] *= (event == 1 ? 0.9f : 0.95f);
+    for (int p = 0; p < npol; p++) pol_scale(&s->pol[p], event == 1 ? 0.9f : 0.95f);
     if (event == 1) {
         // A short raised-cosine force burst ~2 ms long, 3 % of the length from the fret, through
         // the dynamic excitation path (step 3 of the per-sample loop).
@@ -428,6 +437,29 @@ static void legato_event(GbString *s, const GbStringParams *sp, int event, int v
     }
 }
 
+
+// The loop's length jumped from d_old to the new design (a new fret, or a new note on a string
+// still ringing). Cut to the new length, the loop would hold a piece of the old period whose two
+// ends don't meet -- a seam that clicks every period, louder the bigger the jump. Instead the
+// period in the loop is resampled to the new length: the string keeps the shape of its motion, at
+// the new pitch.
+static void resample_loop(GbString *s, const float d_old[2]) {
+    for (int p = 0; p < (s->pol2_on ? 2 : 1); p++) {
+        GbStringPol *P = &s->pol[p];
+        float n0 = d_old[p], n1 = P->d_target;
+        if (n0 < 2.0f || n1 < 2.0f || fabsf(n0 / n1 - 1.0f) < 0.01f) continue;
+        int m = (int)n1; if (m > GB_LINE_LEN - 8) m = GB_LINE_LEN - 8;
+        float r = n0 / n1;
+        for (int a = 0; a < m; a++) {
+            float pos = (float)a * r; int i0 = (int)pos; float fr = pos - (float)i0;
+            float y0 = P->line[(s->w - 1 - i0) & GB_LINE_MASK], y1 = P->line[(s->w - 2 - i0) & GB_LINE_MASK];
+            s->scratch[a] = y0 + fr * (y1 - y0);
+        }
+        for (int a = 0; a < m; a++) P->line[(s->w - 1 - a) & GB_LINE_MASK] = s->scratch[a];
+    }
+    for (int p = 0; p < 2; p++) s->pol[p].d_cur = s->pol[p].d_target;
+    s->half_len = 0.5f * s->pol[0].d_cur;
+}
 
 // --- Public API ---
 
@@ -458,8 +490,10 @@ void gb_string_note_on(GbString *s, const GbStringParams *sp, float hz, int velo
     s->rel_mix = 0.0f;
     s->mute_cur = clamp01(sp->mute / 100.0f); // a note starts at the current mute (the live source is added per sample)
     s->cache_valid = false;
+    float d_old[2] = { s->pol[0].d_cur, s->pol[1].d_cur };
     update_coeffs(s, sp, hz);
     s->ctl_count = GB_CTL_INTERVAL;
+    if (!fresh) resample_loop(s, d_old); // what still rings moves to the new note's length
     excite(s, sp, velocity, fresh);
     pickup_resync(s, sp);
 }
@@ -473,27 +507,10 @@ void gb_string_legato(GbString *s, const GbStringParams *sp, float hz, int veloc
     update_coeffs(s, sp, hz);
     s->ctl_count = GB_CTL_INTERVAL;
     if (event == 1 || event == 2) {
-        // The fret shortens (or a pull-off lengthens) the string at once. Cut to the new length,
-        // the loop would hold a piece of the old period whose two ends don't meet -- a seam that
-        // clicks every period, louder the bigger the jump. Instead the period in the loop is
-        // resampled to the new length: the string keeps the shape of its motion, at the new pitch.
-        for (int p = 0; p < (s->pol2_on ? 2 : 1); p++) {
-            GbStringPol *P = &s->pol[p];
-            float n0 = d_old[p], n1 = P->d_target;
-            if (n0 < 2.0f || n1 < 2.0f || fabsf(n0 / n1 - 1.0f) < 0.01f) continue;
-            int m = (int)n1; if (m > GB_LINE_LEN - 8) m = GB_LINE_LEN - 8;
-            float r = n0 / n1;
-            for (int a = 0; a < m; a++) {
-                float pos = (float)a * r; int i0 = (int)pos; float fr = pos - (float)i0;
-                float y0 = P->line[(s->w - 1 - i0) & GB_LINE_MASK], y1 = P->line[(s->w - 2 - i0) & GB_LINE_MASK];
-                s->scratch[a] = y0 + fr * (y1 - y0);
-            }
-            for (int a = 0; a < m; a++) P->line[(s->w - 1 - a) & GB_LINE_MASK] = s->scratch[a];
-        }
-        // The fret shortens the string at once: the pickups' read points (fractions of the
-        // length) jump with it. A velocity pickup must not hear that jump as motion.
-        for (int p = 0; p < 2; p++) s->pol[p].d_cur = s->pol[p].d_target;
-        s->half_len = 0.5f * s->pol[0].d_cur;
+        // The fret shortens (or a pull-off lengthens) the string at once: the loop moves to the
+        // new length, and the pickups' read points (fractions of the length) jump with it. A
+        // velocity pickup must not hear that jump as motion.
+        resample_loop(s, d_old);
         pickup_resync(s, sp);
         legato_event(s, sp, event, velocity);
     }
@@ -592,10 +609,13 @@ float gb_string_process(GbString *s, const GbStringParams *sp, float hz, bool re
     if (s->hammer_on) {
         float ys = pol_disp(&s->pol[0], w, half, x0);
         float comp = s->hammer_pos - ys;
-        float force = comp > 0.0f ? fminf(0.25f * s->k48, s->hammer_k * comp * sqrtf(comp)) : 0.0f; // felt: stiffens as it compresses
-        s->hammer_vel -= force * s->hammer_m_inv;
+        // Felt: stiffens as it compresses. What is pushed into the travelling waves each sample is
+        // a wave amplitude, the same at any rate; the hammer's change of speed per sample scales
+        // with 1/rate^2 (m_inv carries one k48: the contact is counted in samples).
+        float force = comp > 0.0f ? fminf(0.25f, s->hammer_k * comp * sqrtf(comp)) : 0.0f;
+        s->hammer_vel -= force * s->hammer_m_inv * s->k48;
         s->hammer_pos += s->hammer_vel;
-        if ((comp <= 0.0f && s->hammer_vel < 0.0f) || (float)s->exc_t > 20000.0f / s->k48) s->hammer_on = false;
+        if (comp <= 0.0f && s->hammer_vel < 0.0f) s->hammer_on = false;
         e += force;
     }
     s->exc_lp += (1.0f - s->exc_lp_a) * (e - s->exc_lp);
@@ -674,7 +694,10 @@ float gb_string_process(GbString *s, const GbStringParams *sp, float hz, bool re
     }
 
     // DC blockers (an off-center pluck or a bow leaves a slowly decaying offset).
-    float dc = 1.0f - 0.005f * s->k48; // ~38 Hz corner at any rate
+    // ~15 Hz corner at any rate: under a low B (31 Hz, -0.9 dB) and low E (-0.6 dB). The old
+    // 38 Hz corner cost them 4 and 2.7 dB; lower still lets a hammer-on's sideways push through
+    // as a subsonic bump.
+    float dc = 1.0f - 0.002f * s->k48;
     float m_out = mono - s->dc_x1 + dc * s->dc_y1; s->dc_x1 = mono; s->dc_y1 = m_out;
     float s_out = side - s->dc_x1b + dc * s->dc_y1b; s->dc_x1b = side; s->dc_y1b = s_out;
     float gain = GB_OUT_GAIN;
