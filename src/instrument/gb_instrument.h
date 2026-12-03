@@ -86,9 +86,9 @@ void gb_inst_pitch_bend(GbInstrument *inst, float bend);       // -1..1
 void gb_inst_pressure(GbInstrument *inst, float value01);
 void gb_inst_all_notes_off(GbInstrument *inst);
 
-// Renders n stereo samples, added to out_l/out_r (which the caller clears).
 // Is `key` still sounding on any string (held, sustained, or ringing out)?
 bool gb_inst_key_sounding(const GbInstrument *inst, int key);
+// Renders n stereo samples, added to out_l/out_r (which the caller clears).
 void gb_inst_process(GbInstrument *inst, float *out_l, float *out_r, int n);
 
 // The articulation a keyswitch latched (GbArticulation).
