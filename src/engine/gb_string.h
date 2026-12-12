@@ -1,9 +1,9 @@
-// gb_string.h -- GatorBass's string: a physically modelled string (dual-polarization digital
-// waveguide) with physical exciters, magnetic pickups, a palm mute and fretted legato.
-// One GbString is one physical string of the instrument. See gb_string.c for the model.
+// gb_string.h -- C interface to GatorBass's string: a physically modelled string (dual-polarization
+// digital waveguide) with physical exciters, magnetic pickups, a palm mute and fretted legato.
+// The model is Rust (rust/gatorbass-dsp/src/string.rs); this header declares its C ABI
+// (rust/gatorbass-dsp/src/ffi.rs). GbStringParams must stay identical to the Rust StringParams.
 //
-// Everything here runs on the audio thread with no allocation; a GbString is plain data
-// (about 200 KB, mostly its delay lines), so keep it off the stack.
+// Everything except gb_string_new/free runs on the audio thread with no allocation.
 #ifndef GB_STRING_H
 #define GB_STRING_H
 
@@ -60,56 +60,12 @@ typedef struct {
 
 void gb_string_default_params(GbStringParams *sp);
 
-#define GB_LINE_LEN    8192 // power of two: lowest note ~12 Hz at 96 kHz
-#define GB_LINE_MASK   (GB_LINE_LEN - 1)
-#define GB_DISP_STAGES 4
-#define GB_BODY_MODES  3
+// The string itself is opaque: its state lives in the Rust DSP (rust/gatorbass-dsp, string.rs).
+typedef struct GbString GbString;
 
-typedef struct {
-    float line[GB_LINE_LEN];      // the loop: one round trip nut -> bridge -> nut
-    float d_cur, d_target;        // the loop's line delay (samples, fractional), recomputed every sample
-    float d_offset;               // the loss + stiffness filters' delay at the fundamental (control rate)
-    float pitch_k;                // fundamental / requested hz: tension modulation and detune (control rate)
-    int ni;                       // floor(d_target): the usable length for positions along the string
-    float disp_c, disp_x1[GB_DISP_STAGES], disp_y1[GB_DISP_STAGES];      // stiffness allpasses
-    float loss_g, loss_a, loss_y1;                                       // frequency-dependent loss
-} GbStringPol;
-
-typedef struct {
-    float sr;                     // sample rate (Hz)
-    float k48;                    // 48000 / sr: per-sample amounts tuned at 48 kHz scale by this
-    bool sounding;                // excited since the last silence
-    int w;                        // shared write index of both polarizations' lines
-    GbStringPol pol[2];           // two transverse polarizations
-    bool pol2_on;
-    float half_len;               // loop delay / 2 (samples): positions along the string map to ages
-    float f0;                     // current fundamental (Hz), after tension modulation
-    float tension_mult;           // pitch factor from tension modulation (control rate)
-    float rot_c, rot_s;           // polarization coupling rotation
-    bool cache_valid; float cache_f, cache_rel; GbStringParams cache_sp; // last design inputs
-    int ctl_count;                // samples until the next coefficient update
-    float rel_mix;                // 0 held .. 1 released (smoothed)
-    float energy;                 // smoothed displacement power (tension modulation)
-    float vel01;
-    int exc_type, exc_t, exc_len;
-    float exc_amp, exc_lp, exc_lp_a, exc_env, exc_decay;
-    float hammer_pos, hammer_vel, hammer_m_inv, hammer_k; bool hammer_on;
-    float bow_env;
-    unsigned int rng;
-    float body_b0[GB_BODY_MODES], body_a1[GB_BODY_MODES], body_a2[GB_BODY_MODES];
-    float body_x1[GB_BODY_MODES], body_x2[GB_BODY_MODES], body_y1[GB_BODY_MODES], body_y2[GB_BODY_MODES];
-    float dc_x1, dc_y1, dc_x1b, dc_y1b;
-    float mute_cur;               // smoothed effective mute 0..1
-    int tap_t, tap_len; float tap_amp; // hammer-on fingertip tap in progress
-    float snap_env, snap_decay;   // slap/pop: fret rattle right after the hit (1 -> 0)
-    bool choked;                  // another note took this string: mute it out
-    float len_frac, gauge;        // vibrating length (1 = open string) and thickness (0 thin .. 1 thick)
-    float pk_prev[2][2];          // magnetic pickups: previous aperture displacement [pickup][pol]
-    float pk_b0, pk_b1, pk_b2, pk_a1, pk_a2; // magnetic pickup resonance
-    float pk_x1[2], pk_x2[2], pk_y1[2], pk_y2[2];
-    float silence;                // samples of near-silence (for gb_string_is_silent)
-    float scratch[GB_LINE_LEN];   // note-on pluck shape
-} GbString;
+// A new, cleared string at `sample_rate` (allocates: not on the audio thread); free with gb_string_free.
+GbString *gb_string_new(float sample_rate, unsigned int seed);
+void gb_string_free(GbString *s);
 
 // Clears the string and sets its sample rate.
 void gb_string_init(GbString *s, float sample_rate, unsigned int seed);
@@ -125,13 +81,15 @@ void gb_string_legato(GbString *s, const GbStringParams *sp, float hz, int veloc
 // Another note took this string: it is stopped quickly (a fretting finger).
 void gb_string_choke(GbString *s);
 
-// One output sample at the current pitch `hz` (pitch bend, vibrato, slides are just changes to
-// hz). `released`: the note is off (the damper). `mute_ext` 0..1 adds to the Mute control live.
-// Writes a stereo pair to out_l/out_r and returns mono.
+// One output sample at the current pitch `hz`. `released`: the note is off (the damper).
+// `mute_ext` 0..1 adds to the Mute control live. Writes a stereo pair to out_l/out_r and returns mono.
 float gb_string_process(GbString *s, const GbStringParams *sp, float hz, bool released, float mute_ext,
                         float *out_l, float *out_r);
 
 // True once a string has fallen silent (nothing to render until the next note).
 bool gb_string_is_silent(const GbString *s);
+
+// The loop's current delay in samples (the first polarization's): for tests.
+float gb_string_loop_delay(const GbString *s);
 
 #endif // GB_STRING_H
