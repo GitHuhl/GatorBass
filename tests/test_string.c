@@ -9,18 +9,18 @@
 #include <stddef.h>
 #include <stdlib.h>
 
-static GbString g_s;
+static GbString *g_s; // made in main()
 #define N_MAX (96000 * 3)
 static float g_buf[N_MAX];
 static float g_sr = 48000.0f;
 
 // Renders n samples of one note; released from sample `release_at` on.
 static void render(const GbStringParams *sp, double hz, int n, int release_at, int velocity) {
-    gb_string_init(&g_s, g_sr, 1);
-    gb_string_note_on(&g_s, sp, (float)hz, velocity, 1.0f, 0.5f);
+    gb_string_init(g_s, g_sr, 1);
+    gb_string_note_on(g_s, sp, (float)hz, velocity, 1.0f, 0.5f);
     for (int i = 0; i < n; i++) {
         float l, r;
-        g_buf[i] = gb_string_process(&g_s, sp, (float)hz, i >= release_at, 0.0f, &l, &r);
+        g_buf[i] = gb_string_process(g_s, sp, (float)hz, i >= release_at, 0.0f, &l, &r);
     }
 }
 
@@ -108,12 +108,12 @@ static void check_rate(float sr) {
         test_check(muted_t60 < 0.5 && open_t60 > 5.0, name, "T60 open %.2f s, Mute 100 %.3f s", open_t60, muted_t60);
         sp.mute = 0; double steps[2];
         for (int pass = 0; pass < 2; pass++) {
-            gb_string_init(&g_s, g_sr, 1);
-            gb_string_note_on(&g_s, &sp, 82.41f, 100, 1.0f, 0.5f);
+            gb_string_init(g_s, g_sr, 1);
+            gb_string_note_on(g_s, &sp, 82.41f, 100, 1.0f, 0.5f);
             double mx = 0; float prev = 0;
             for (int i = 0; i < S(1.5); i++) {
                 float l, r, ext = (pass && ((i / S(0.125)) & 1)) ? 1.0f : 0.0f;
-                float y = gb_string_process(&g_s, &sp, 82.41f, false, ext, &l, &r);
+                float y = gb_string_process(g_s, &sp, 82.41f, false, ext, &l, &r);
                 if (i > S(0.1) && fabsf(y - prev) > mx) mx = fabsf(y - prev);
                 prev = y;
             }
@@ -150,12 +150,12 @@ static void check_instrument_features(void) {
         double worst = 0, worst_hz = 0;
         const double notes[] = { 41.2, 55.0, 110.0 };
         for (int k = 0; k < 3; k++) {
-            gb_string_init(&g_s, g_sr, 1);
-            gb_string_note_on(&g_s, &sp, (float)notes[k], 100, 1.0f, 0.5f);
+            gb_string_init(g_s, g_sr, 1);
+            gb_string_note_on(g_s, &sp, (float)notes[k], 100, 1.0f, 0.5f);
             float lo = 1e9f, hi = 0.0f;
             for (int i = 0; i < S(1.0); i++) {
-                float l, r; gb_string_process(&g_s, &sp, (float)notes[k], i >= S(0.5), 0.0f, &l, &r);
-                if (i >= S(0.5)) { float d = g_s.pol[0].d_cur; if (d < lo) lo = d; if (d > hi) hi = d; }
+                float l, r; gb_string_process(g_s, &sp, (float)notes[k], i >= S(0.5), 0.0f, &l, &r);
+                if (i >= S(0.5)) { float d = gb_string_loop_delay(g_s); if (d < lo) lo = d; if (d > hi) hi = d; }
             }
             if (hi - lo > worst) { worst = hi - lo; worst_hz = notes[k]; }
         }
@@ -167,12 +167,12 @@ static void check_instrument_features(void) {
         GbStringParams sp; gb_string_default_params(&sp);
         double clicks[2];
         for (int bend = 0; bend < 2; bend++) {
-            gb_string_init(&g_s, g_sr, 1);
-            gb_string_note_on(&g_s, &sp, 55.0f, 100, 1.0f, 0.5f);
+            gb_string_init(g_s, g_sr, 1);
+            gb_string_note_on(g_s, &sp, 55.0f, 100, 1.0f, 0.5f);
             double m = 0; float p1 = 0, p2 = 0;
             for (int i = 0; i < S(1.0); i++) {
                 float l, r; double f = 55.0 * (bend ? pow(2.0, 2.0 * sin(2 * M_PI * 2.0 * i / g_sr) / 12.0) : 1.0);
-                float y = gb_string_process(&g_s, &sp, (float)f, false, 0.0f, &l, &r);
+                float y = gb_string_process(g_s, &sp, (float)f, false, 0.0f, &l, &r);
                 if (i > S(0.3)) { double d2 = fabs(y - 2 * p1 + p2); if (d2 > m) m = d2; }
                 p2 = p1; p1 = y;
             }
@@ -202,13 +202,13 @@ static void check_instrument_features(void) {
     // Hammer-on and pull-off: the pitch changes at once without restarting the note.
     {
         GbStringParams sp; gb_string_default_params(&sp); sp.nonlinear = 0;
-        gb_string_init(&g_s, g_sr, 1);
-        gb_string_note_on(&g_s, &sp, 82.41f, 100, 1.0f, 0.5f);
+        gb_string_init(g_s, g_sr, 1);
+        gb_string_note_on(g_s, &sp, 82.41f, 100, 1.0f, 0.5f);
         for (int i = 0; i < S(1.5); i++) {
             float l, r; double hz = (i >= S(0.5) && i < S(1.0)) ? 98.0 : 82.41;
-            if (i == S(0.5)) gb_string_legato(&g_s, &sp, 98.0f, 100, 0.84f, 1);
-            if (i == S(1.0)) gb_string_legato(&g_s, &sp, 82.41f, 100, 1.0f, 2);
-            g_buf[i] = gb_string_process(&g_s, &sp, (float)hz, false, 0.0f, &l, &r);
+            if (i == S(0.5)) gb_string_legato(g_s, &sp, 98.0f, 100, 0.84f, 1);
+            if (i == S(1.0)) gb_string_legato(g_s, &sp, 82.41f, 100, 1.0f, 2);
+            g_buf[i] = gb_string_process(g_s, &sp, (float)hz, false, 0.0f, &l, &r);
         }
         double up = 1200.0 * log2(peak_freq(S(0.51), S(0.2), 98.0) / 98.0), down = 1200.0 * log2(peak_freq(S(1.01), S(0.2), 82.41) / 82.41);
         double before = rms(S(0.45), S(0.05)), after = rms(S(0.505), S(0.05));
@@ -237,9 +237,9 @@ static void check_instrument_features(void) {
         GbStringParams sp; gb_string_default_params(&sp);
         double h3[2]; float lf[2] = { 0.891f, 0.375f }, gg[2] = { 0.0f, 1.0f };
         for (int k = 0; k < 2; k++) {
-            gb_string_init(&g_s, g_sr, 1);
-            gb_string_note_on(&g_s, &sp, 110.0f, 100, lf[k], gg[k]);
-            for (int i = 0; i < S(1.0); i++) { float l, r; g_buf[i] = gb_string_process(&g_s, &sp, 110.0f, false, 0.0f, &l, &r); }
+            gb_string_init(g_s, g_sr, 1);
+            gb_string_note_on(g_s, &sp, 110.0f, 100, lf[k], gg[k]);
+            for (int i = 0; i < S(1.0); i++) { float l, r; g_buf[i] = gb_string_process(g_s, &sp, 110.0f, false, 0.0f, &l, &r); }
             h3[k] = 20.0 * log10(mag_at(S(0.1), S(0.2), 330.0) / mag_at(S(0.1), S(0.2), 110.0));
         }
         test_check(h3[1] < h3[0] - 10.0, "string/string_choice", "3rd harmonic vs fundamental: G string fret 2 %.1f dB, E string fret 17 %.1f dB", h3[0], h3[1]);
@@ -298,6 +298,7 @@ static void check_extremes(void) {
 }
 
 int main(void) {
+    g_s = gb_string_new(48000.0f, 1);
     check_rate(44100.0f);
     check_rate(48000.0f);
     check_rate(96000.0f);

@@ -33,7 +33,7 @@
 #define SR 48000
 #define BLOCK 256
 
-static GbInstrument g_inst;
+static GbInstrument *g_inst;
 static atomic_bool g_quit;
 
 // --- MIDI: sequencer thread -> audio thread, single producer / single consumer ---
@@ -52,7 +52,7 @@ static void midi_drain(void) {
     unsigned int h = atomic_load_explicit(&g_q_head, memory_order_acquire);
     for (; t != h; t++) {
         MidiMsg m = g_q[t & (MIDI_Q - 1)];
-        gb_inst_midi(&g_inst, m.status, m.d1, m.d2);
+        gb_inst_midi(g_inst, m.status, m.d1, m.d2);
     }
     atomic_store_explicit(&g_q_tail, t, memory_order_release);
 }
@@ -126,7 +126,7 @@ static void render_block(float *interleaved, int n) {
         int k = n > 4096 ? 4096 : n;
         midi_drain();
         memset(l, 0, sizeof(float) * (size_t)k); memset(r, 0, sizeof(float) * (size_t)k);
-        gb_inst_process(&g_inst, l, r, k);
+        gb_inst_process(g_inst, l, r, k);
         for (int i = 0; i < k; i++) { interleaved[2 * i] = l[i]; interleaved[2 * i + 1] = r[i]; }
         interleaved += 2 * k; n -= k;
     }
@@ -236,7 +236,7 @@ static int render_wav(const char *path, double seconds) {
     size_t e = 0, nline = sizeof line / sizeof line[0];
     for (unsigned int pos = 0; pos < frames; pos += BLOCK) {
         double t = (double)pos / SR;
-        while (e < nline && line[e].t <= t) { if (line[e].on) gb_inst_note_on(&g_inst, line[e].note, line[e].vel); else gb_inst_note_off(&g_inst, line[e].note); e++; }
+        while (e < nline && line[e].t <= t) { if (line[e].on) gb_inst_note_on(g_inst, line[e].note, line[e].vel); else gb_inst_note_off(g_inst, line[e].note); e++; }
         int n = (int)((frames - pos) < BLOCK ? frames - pos : BLOCK);
         render_block(buf, n);
         fwrite(buf, sizeof(float), (size_t)n * 2, f);
@@ -267,7 +267,8 @@ int main(int argc, char **argv) {
     const char *backend = GB_PIPEWIRE ? "pipewire" : "alsa", *device = NULL, *render = NULL, *save = NULL;
     double seconds = 3.0;
     bool no_midi = false;
-    gb_inst_init(&g_inst, (float)SR);
+    g_inst = gb_inst_new((float)SR);
+    if (!g_inst) { fprintf(stderr, "out of memory\n"); return 1; }
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         if (!strcmp(a, "--backend") && i + 1 < argc) backend = argv[++i];
@@ -278,7 +279,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--save-preset") && i + 1 < argc) save = argv[++i];
         else if (!strcmp(a, "--preset") && i + 1 < argc) {
             char *text = read_file(argv[++i]);
-            if (!text || !gb_params_load(&g_inst.p, text)) { fprintf(stderr, "can't load preset %s\n", argv[i]); free(text); return 2; }
+            if (!text || !gb_params_load(gb_inst_params(g_inst), text)) { fprintf(stderr, "can't load preset %s\n", argv[i]); free(text); return 2; }
             free(text);
         } else if (!strcmp(a, "--set") && i + 1 < argc) {
             char kv[160]; snprintf(kv, sizeof kv, "%s", argv[++i]);
@@ -286,7 +287,7 @@ int main(int argc, char **argv) {
             const GbParamInfo *info = eq ? (*eq = '\0', gb_param_by_key(kv)) : NULL;
             float v;
             if (!info || !gb_param_parse(info, eq + 1, &v)) { fprintf(stderr, "bad --set %s (see --list-params)\n", argv[i]); return 2; }
-            gb_param_set(&g_inst.p, info, v);
+            gb_param_set(gb_inst_params(g_inst), info, v);
         } else if (!strcmp(a, "--list-params")) {
             for (int k = 0; k < GB_PARAM_COUNT; k++) {
                 const GbParamInfo *p = &GB_PARAMS[k]; char lo[32], hi[32], def[32];
@@ -297,7 +298,7 @@ int main(int argc, char **argv) {
         } else { usage(); return 2; }
     }
     if (save) {
-        char buf[8192]; size_t len = gb_params_save(&g_inst.p, buf, sizeof buf);
+        char buf[8192]; size_t len = gb_params_save(gb_inst_params(g_inst), buf, sizeof buf);
         FILE *f = fopen(save, "wb");
         if (!f || fwrite(buf, 1, len, f) != len) { fprintf(stderr, "can't write %s\n", save); if (f) fclose(f); return 1; }
         fclose(f);

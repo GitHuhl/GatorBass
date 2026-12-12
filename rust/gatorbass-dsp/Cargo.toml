@@ -1,0 +1,14 @@
+[package]
+name = "gatorbass-dsp"
+description = "GatorBass: a physically modelled electric bass (string model, playing noises, parameter table, instrument logic)"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+
+[profile.release]
+panic = "abort"

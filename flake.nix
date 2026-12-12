@@ -18,7 +18,8 @@
         pname = "gatorbass" + (if what == "clap" then "-clap" else "");
         version = self.shortRev or self.dirtyShortRev or "dev";
         src = self;
-        nativeBuildInputs = [ pkgs.pkg-config pkgs.python3 ];
+        nativeBuildInputs = [ pkgs.pkg-config pkgs.python3 pkgs.cargo pkgs.rustc ];
+        preBuild = "export CARGO_HOME=$TMPDIR/cargo"; # the DSP crate has no dependencies: nothing to fetch
         buildInputs = [ pkgs.alsa-lib pkgs.pipewire ];
         enableParallelBuilding = true;
         buildFlags = [ (if what == "clap" then "gatorbass.clap" else "gatorbass") ];

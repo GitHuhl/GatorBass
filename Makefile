@@ -14,33 +14,45 @@ PW_CFLAGS := -DGB_PIPEWIRE=1 $(shell pkg-config --cflags libpipewire-0.3)
 PW_LIBS := $(shell pkg-config --libs libpipewire-0.3)
 endif
 
-CORE_SRC := src/engine/gb_string.c src/instrument/gb_params.c src/instrument/gb_instrument.c src/instrument/gb_noise.c
+# The DSP is Rust (rust/gatorbass-dsp), built by cargo as a static library and linked in; the
+# headers in src/engine and src/instrument declare its C interface.
+CARGO ?= cargo
+DSP_DIR := rust/gatorbass-dsp
+DSP_LIB := $(DSP_DIR)/target/release/libgatorbass_dsp.a
+DSP_SRC := $(DSP_DIR)/Cargo.toml $(wildcard $(DSP_DIR)/src/*.rs)
 CORE_HDR := $(wildcard src/engine/*.h src/instrument/*.h)
+DSP_LIBS := $(DSP_LIB) -lpthread -ldl -lm
 
-.PHONY: all test test-golden clean
+.PHONY: all test test-golden test-rust clean
 all: gatorbass gatorbass.clap
 
-gatorbass: $(CORE_SRC) src/standalone/gb_standalone.c $(CORE_HDR)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(PW_CFLAGS) -o $@ $(CORE_SRC) src/standalone/gb_standalone.c -lasound -lpthread -lm $(PW_LIBS)
+$(DSP_LIB): $(DSP_SRC)
+	$(CARGO) build --release --manifest-path $(DSP_DIR)/Cargo.toml
 
-gatorbass.clap: $(CORE_SRC) src/clap/gb_clap.c $(CORE_HDR)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -fPIC -fvisibility=hidden -shared -o $@ $(CORE_SRC) src/clap/gb_clap.c -lm
+gatorbass: $(DSP_LIB) src/standalone/gb_standalone.c $(CORE_HDR)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(PW_CFLAGS) -o $@ src/standalone/gb_standalone.c $(DSP_LIBS) -lasound $(PW_LIBS)
+
+# Only clap_entry is exported: the Rust symbols stay inside the plugin.
+gatorbass.clap: $(DSP_LIB) src/clap/gb_clap.c $(CORE_HDR)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -fPIC -fvisibility=hidden -shared -Wl,--exclude-libs,ALL -o $@ src/clap/gb_clap.c $(DSP_LIBS)
 
 TESTS := $(BUILD)/test_string $(BUILD)/test_instrument $(BUILD)/test_clap
-$(BUILD)/test_string: tests/test_string.c src/engine/gb_string.c src/engine/gb_string.h tests/test_common.h
+$(BUILD)/test_string: tests/test_string.c $(DSP_LIB) $(CORE_HDR) tests/test_common.h
 	@mkdir -p $(BUILD)
-	$(CC) $(CPPFLAGS) -Itests $(CFLAGS) -o $@ tests/test_string.c src/engine/gb_string.c -lm
-$(BUILD)/test_instrument: tests/test_instrument.c $(CORE_SRC) $(CORE_HDR) tests/test_common.h
+	$(CC) $(CPPFLAGS) -Itests $(CFLAGS) -o $@ tests/test_string.c $(DSP_LIBS)
+$(BUILD)/test_instrument: tests/test_instrument.c $(DSP_LIB) $(CORE_HDR) tests/test_common.h
 	@mkdir -p $(BUILD)
-	$(CC) $(CPPFLAGS) -Itests $(CFLAGS) -o $@ tests/test_instrument.c $(CORE_SRC) -lm
+	$(CC) $(CPPFLAGS) -Itests $(CFLAGS) -o $@ tests/test_instrument.c $(DSP_LIBS)
 $(BUILD)/test_clap: tests/test_clap.c tests/test_common.h
 	@mkdir -p $(BUILD)
 	$(CC) $(CPPFLAGS) -Itests $(CFLAGS) -o $@ tests/test_clap.c -ldl -lm
 
-test: all $(TESTS)
+test: all $(TESTS) test-rust
 	bash tests/run_tests.sh $(BUILD) ./gatorbass ./gatorbass.clap
+test-rust:
+	$(CARGO) test --release --manifest-path $(DSP_DIR)/Cargo.toml
 test-golden: all $(TESTS)
 	bash tests/run_tests.sh --update $(BUILD) ./gatorbass ./gatorbass.clap
 
 clean:
-	rm -rf $(BUILD) gatorbass gatorbass.clap
+	rm -rf $(BUILD) gatorbass gatorbass.clap $(DSP_DIR)/target

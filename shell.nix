@@ -5,6 +5,6 @@
     sha256 = "1f8j7fh0nl4qmqlxn6lis8zf7dnckm6jri4rwmj0qm1qivhr58lv";
   }) {} }:
 pkgs.mkShell {
-  nativeBuildInputs = [ pkgs.pkg-config pkgs.gnumake pkgs.python3 ];
+  nativeBuildInputs = [ pkgs.pkg-config pkgs.gnumake pkgs.python3 pkgs.cargo pkgs.rustc ];
   buildInputs = [ pkgs.alsa-lib pkgs.pipewire ];
 }

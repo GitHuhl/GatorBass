@@ -1,6 +1,8 @@
 // gb_params.h -- every GatorBass parameter in one table: its stable id, its key (for state files
 // and --set), its display name and group, its range and default, and how its value reads. The
 // CLAP plugin, the standalone and saved state all go through this table, so they can't disagree.
+// C interface to the Rust table (rust/gatorbass-dsp/src/params.rs): GbParams and GbParamInfo
+// must stay identical to the Rust Params and ffi::CParamInfo.
 #ifndef GB_PARAMS_H
 #define GB_PARAMS_H
 
@@ -90,8 +92,11 @@ typedef struct {
     size_t offset;            // into GbParams
 } GbParamInfo;
 
-extern const GbParamInfo GB_PARAMS[];
-extern const int GB_PARAM_COUNT;
+// The table lives in the Rust DSP (rust/gatorbass-dsp/src/params.rs).
+const GbParamInfo *gb_params_table(void);
+int gb_params_count(void);
+#define GB_PARAMS (gb_params_table())
+#define GB_PARAM_COUNT (gb_params_count())
 
 const GbParamInfo *gb_param_by_id(unsigned int id);
 const GbParamInfo *gb_param_by_key(const char *key);

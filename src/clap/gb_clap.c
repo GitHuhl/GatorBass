@@ -4,7 +4,7 @@
 // params (every parameter in GB_PARAMS) and state (the same "key=value" text the standalone's
 // --preset reads).
 //
-// Threading: the audio thread owns the instrument (inst->p is only ever written there). The main
+// Threading: the audio thread owns the instrument (its parameters, gb_inst_params, are only ever written there). The main
 // thread sees parameter values through `shown[]` (atomics the audio thread publishes after every
 // change) and changes them only through `pending[]` + `pending_flag` (state load, or a host
 // setting values while not processing), which the audio thread applies at the top of the next
@@ -54,14 +54,14 @@ static int param_index(const GbParamInfo *info) { return (int)(info - GB_PARAMS)
 
 static void publish_all(GbClap *g) {
     for (int i = 0; i < GB_PARAM_COUNT; i++)
-        atomic_store_explicit(&g->shown[i], *gb_param_ptr(&g->inst->p, &GB_PARAMS[i]), memory_order_relaxed);
+        atomic_store_explicit(&g->shown[i], *gb_param_ptr(gb_inst_params(g->inst), &GB_PARAMS[i]), memory_order_relaxed);
 }
 
 // Audio thread (or the main thread while not active): take values handed over by the main thread.
 static void apply_pending(GbClap *g) {
     if (!atomic_exchange_explicit(&g->pending_flag, false, memory_order_acq_rel)) return;
     for (int i = 0; i < GB_PARAM_COUNT; i++)
-        gb_param_set(&g->inst->p, &GB_PARAMS[i], atomic_load_explicit(&g->pending[i], memory_order_relaxed));
+        gb_param_set(gb_inst_params(g->inst), &GB_PARAMS[i], atomic_load_explicit(&g->pending[i], memory_order_relaxed));
     publish_all(g);
 }
 
@@ -93,8 +93,8 @@ static void handle_event(GbClap *g, const clap_event_header_t *h) {
             const clap_event_param_value_t *e = (const clap_event_param_value_t *)h;
             const GbParamInfo *info = gb_param_by_id(e->param_id);
             if (!info) break;
-            gb_param_set(&inst->p, info, (float)e->value);
-            atomic_store_explicit(&g->shown[param_index(info)], *gb_param_ptr(&inst->p, info), memory_order_relaxed);
+            gb_param_set(gb_inst_params(inst), info, (float)e->value);
+            atomic_store_explicit(&g->shown[param_index(info)], *gb_param_ptr(gb_inst_params(inst), info), memory_order_relaxed);
             break;
         }
         default: break;
@@ -104,15 +104,14 @@ static void handle_event(GbClap *g, const clap_event_header_t *h) {
 // --- clap_plugin ---
 static bool gb_init(const clap_plugin_t *plugin) {
     GbClap *g = plugin->plugin_data;
-    g->inst = calloc(1, sizeof(GbInstrument));
+    g->inst = gb_inst_new(48000.0f);
     if (!g->inst) return false;
-    gb_inst_init(g->inst, 48000.0f);
     publish_all(g);
     return true;
 }
 static void gb_destroy(const clap_plugin_t *plugin) {
     GbClap *g = plugin->plugin_data;
-    free(g->inst);
+    gb_inst_free(g->inst);
     free(g);
 }
 static bool gb_activate(const clap_plugin_t *plugin, double sample_rate, uint32_t min_frames, uint32_t max_frames) {
@@ -129,7 +128,7 @@ static void gb_stop_processing(const clap_plugin_t *plugin) { (void)plugin; }
 static void gb_reset(const clap_plugin_t *plugin) {
     GbClap *g = plugin->plugin_data;
     memset(g->note_open, 0, sizeof(g->note_open)); g->open_notes = 0;
-    gb_inst_set_sample_rate(g->inst, g->inst->sr);
+    gb_inst_set_sample_rate(g->inst, gb_inst_sample_rate(g->inst));
 }
 
 static clap_process_status gb_process(const clap_plugin_t *plugin, const clap_process_t *process) {

@@ -1,20 +1,26 @@
 # GatorBass
 
-Physically modelled electric bass: CLAP plugin + standalone, C (gnu11), Linux.
+Physically modelled electric bass, Linux. The DSP is Rust (`rust/gatorbass-dsp`, no dependencies,
+meant for inclusion in Corinzia); the CLAP plugin and standalone are thin C (gnu11) test rigs that
+link it as a static library through its C ABI.
 
 - `main` is the development branch.
 - Build and test inside `nix-shell` (pinned nixpkgs, same tarball as `flake.nix`): `make`, `make test`.
   `make test-golden` rewrites `tests/golden.txt` -- only after an intended sound change, and say so
-  in the commit message.
-- Code: `src/engine` (the string model, no dependencies), `src/instrument` (parameter table,
-  instrument logic), `src/clap`, `src/standalone`. Includes are relative to `src/`.
-- Parameters: add them only to the table in `src/instrument/gb_params.c`, with a new id. Never
+  in the commit message. The shell's Rust is 1.77: don't use newer language or library features.
+  `make test` also runs `cargo test` (the Rust golden renders must match `tests/golden.txt`).
+- Code: `rust/gatorbass-dsp/src` -- `string.rs` (the string model), `noise.rs`, `params.rs`
+  (parameter table), `instrument.rs`, `ffi.rs` (the C ABI). `src/engine` and `src/instrument` hold
+  only the C headers declaring that ABI: `GbStringParams`/`GbParams` there must match the
+  `#[repr(C)]` Rust structs field for field. `src/clap`, `src/standalone`: C, includes relative
+  to `src/`.
+- Parameters: add them only to the table in `rust/gatorbass-dsp/src/params.rs`, with a new id. Never
   renumber or reuse an id or key (they are the CLAP param ids and the state-file keys).
 - The model runs at the host's sample rate: anything expressed in samples must scale with it
-  (see the `k48` comment in `gb_string.c`), and new checks in `tests/test_string.c` should run at
+  (see `k48` in `string.rs`), and new checks in `tests/test_string.c` should run at
   44.1, 48 and 96 kHz.
 - Audio thread: no allocation, no locks, no I/O. In the plugin, only the audio thread writes
-  `inst->p`; the main thread goes through the atomics in `gb_clap.c`.
+  the parameters (`gb_inst_params`); the main thread goes through the atomics in `gb_clap.c`.
 - Don't name commercial products in code, comments, commits or PRs.
 
 ## Design requirements for upcoming features

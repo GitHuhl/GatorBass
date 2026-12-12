@@ -1,0 +1,866 @@
+//! The string model: a port of `src/engine/gb_string.c` (see that file for the full description).
+//!
+//! A digital waveguide string, one delay loop per transverse polarization (one round trip
+//! nut -> bridge -> nut), with a fractional-delay read, stiffness allpasses and a per-note loss
+//! filter at the bridge; physical exciters, magnetic pickups, a palm mute and fretted legato.
+//!
+//! Everything here runs on the audio thread without allocating. A [`GbString`] is about 100 KB
+//! (its delay lines), so it lives in a `Box` made once by [`GbString::new`].
+//!
+//! The arithmetic follows the C code operation for operation (f32 throughout, same order), so
+//! the two render the same samples.
+
+use std::f32::consts::PI;
+
+pub const EXC_PLUCK: i32 = 0;
+pub const EXC_PICK: i32 = 1;
+pub const EXC_HAMMER: i32 = 2;
+pub const EXC_NOISE: i32 = 3;
+pub const EXC_BOW: i32 = 4;
+pub const EXC_SLAP: i32 = 5;
+pub const EXC_POP: i32 = 6;
+pub const EXC_COUNT: i32 = 7;
+
+pub const STRTYPE_ROUND: i32 = 0;
+pub const STRTYPE_HALF: i32 = 1;
+pub const STRTYPE_FLAT: i32 = 2;
+pub const STRTYPE_NYLON: i32 = 3;
+pub const STRTYPE_COUNT: i32 = 4;
+
+pub const LINE_LEN: usize = 8192; // power of two: lowest note ~12 Hz at 96 kHz
+const LINE_MASK: i32 = (LINE_LEN - 1) as i32;
+const DISP_STAGES: usize = 4;
+const BODY_MODES: usize = 3;
+
+const CTL_INTERVAL: i32 = 16;
+const OUT_GAIN: f32 = 5.0; // calibrated so a default pluck sits near a plain Saw's level
+const BODY_GAIN_ALL: f32 = 2.5;
+const POL2_SHARE: f32 = 0.6; // second polarization's share of the excitation (pluck angle)
+
+const BODY_FREQ: [f32; BODY_MODES] = [104.0, 203.0, 395.0];
+const BODY_BW: [f32; BODY_MODES] = [14.0, 22.0, 45.0];
+const BODY_GAIN: [f32; BODY_MODES] = [1.0, 0.7, 0.5];
+
+/// The string's controls, in the units the GUI and parameter list show.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct StringParams {
+    pub exciter: f32,        // EXC_*
+    pub exc_hardness: f32,   // 0-100
+    pub exc_bright: f32,     // 0-100
+    pub exc_vel_bright: f32, // 0-100
+    pub exc_noise: f32,      // 0-100
+    pub bow_pressure: f32,   // 0-100
+    pub bow_speed: f32,      // 0-100
+    pub pluck_pos: f32,      // 1-50 % of the open string from the bridge
+    pub pickup_pos: f32,     // 1-50
+    pub pickup2_pos: f32,    // 1-50
+    pub pickup_mix: f32,     // 0-100
+    pub pickup_type: f32,    // 0 displacement, 1 magnetic
+    pub pickup_res: f32,     // 500-8000 Hz
+    pub pickup_q: f32,       // 0-100
+    pub decay: f32,          // 0.05-30 s at middle C
+    pub damping: f32,        // 0-100
+    pub decay_keytrack: f32, // 0-100
+    pub release: f32,        // 0.01-10 s
+    pub stiffness: f32,      // 0-100
+    pub nonlinear: f32,      // 0-100
+    pub harmonic_node: f32,  // 0 off, 2-9
+    pub harmonic_amt: f32,   // 0-100
+    pub buzz: f32,           // 0-100
+    pub pol_detune: f32,     // 0-20 cents
+    pub pol_coupling: f32,   // 0-100
+    pub pol_width: f32,      // 0-100
+    pub body: f32,           // 0-100
+    pub body_size: f32,      // 0-100
+    pub mute: f32,           // 0-100
+    pub string_type: f32,    // STRTYPE_*
+    pub string_age: f32,     // 0-100
+    pub legato_amt: f32,     // 0-100
+}
+
+const NPARAMS: usize = 32;
+
+impl StringParams {
+    pub const ZERO: StringParams = StringParams {
+        exciter: 0.0, exc_hardness: 0.0, exc_bright: 0.0, exc_vel_bright: 0.0, exc_noise: 0.0,
+        bow_pressure: 0.0, bow_speed: 0.0, pluck_pos: 0.0, pickup_pos: 0.0, pickup2_pos: 0.0,
+        pickup_mix: 0.0, pickup_type: 0.0, pickup_res: 0.0, pickup_q: 0.0, decay: 0.0, damping: 0.0,
+        decay_keytrack: 0.0, release: 0.0, stiffness: 0.0, nonlinear: 0.0, harmonic_node: 0.0,
+        harmonic_amt: 0.0, buzz: 0.0, pol_detune: 0.0, pol_coupling: 0.0, pol_width: 0.0, body: 0.0,
+        body_size: 0.0, mute: 0.0, string_type: 0.0, string_age: 0.0, legato_amt: 0.0,
+    };
+
+    fn as_array(&self) -> [f32; NPARAMS] {
+        [
+            self.exciter, self.exc_hardness, self.exc_bright, self.exc_vel_bright, self.exc_noise,
+            self.bow_pressure, self.bow_speed, self.pluck_pos, self.pickup_pos, self.pickup2_pos,
+            self.pickup_mix, self.pickup_type, self.pickup_res, self.pickup_q, self.decay, self.damping,
+            self.decay_keytrack, self.release, self.stiffness, self.nonlinear, self.harmonic_node,
+            self.harmonic_amt, self.buzz, self.pol_detune, self.pol_coupling, self.pol_width, self.body,
+            self.body_size, self.mute, self.string_type, self.string_age, self.legato_amt,
+        ]
+    }
+
+    /// Bit-for-bit equality (the C code compares with memcmp).
+    pub fn same_bits(&self, o: &StringParams) -> bool {
+        let (a, b) = (self.as_array(), o.as_array());
+        a.iter().zip(b.iter()).all(|(x, y)| x.to_bits() == y.to_bits())
+    }
+}
+
+impl Default for StringParams {
+    fn default() -> Self {
+        let mut sp = StringParams::ZERO;
+        sp.exciter = EXC_PLUCK as f32;
+        sp.exc_hardness = 55.0; sp.exc_bright = 55.0; sp.exc_vel_bright = 50.0; sp.exc_noise = 8.0;
+        sp.bow_pressure = 50.0; sp.bow_speed = 50.0;
+        sp.pluck_pos = 14.0;
+        sp.pickup_type = 1.0; sp.pickup_pos = 8.0; sp.pickup2_pos = 22.0; sp.pickup_mix = 50.0;
+        sp.pickup_res = 3000.0; sp.pickup_q = 35.0;
+        sp.decay = 9.0; sp.damping = 45.0; sp.decay_keytrack = 40.0; sp.release = 0.08;
+        sp.stiffness = 25.0; sp.nonlinear = 20.0;
+        sp.harmonic_node = 0.0; sp.harmonic_amt = 50.0; sp.buzz = 0.0;
+        sp.pol_detune = 0.6; sp.pol_coupling = 4.0; sp.pol_width = 0.0;
+        sp.body = 0.0; sp.body_size = 50.0;
+        sp.mute = 0.0;
+        sp.string_type = STRTYPE_ROUND as f32; sp.string_age = 0.0;
+        sp.legato_amt = 50.0;
+        sp
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Pol {
+    line: [f32; LINE_LEN],
+    d_cur: f32,
+    d_target: f32,
+    d_offset: f32,
+    pitch_k: f32,
+    ni: i32,
+    disp_c: f32,
+    disp_x1: [f32; DISP_STAGES],
+    disp_y1: [f32; DISP_STAGES],
+    loss_g: f32,
+    loss_a: f32,
+    loss_y1: f32,
+}
+
+impl Pol {
+    const ZERO: Pol = Pol {
+        line: [0.0; LINE_LEN], d_cur: 0.0, d_target: 0.0, d_offset: 0.0, pitch_k: 0.0, ni: 0,
+        disp_c: 0.0, disp_x1: [0.0; DISP_STAGES], disp_y1: [0.0; DISP_STAGES],
+        loss_g: 0.0, loss_a: 0.0, loss_y1: 0.0,
+    };
+
+    #[inline]
+    fn read(&self, w: i32, age: f32) -> f32 {
+        let mut age = age;
+        if age < 0.0 { age = 0.0; }
+        if age > (self.ni - 2) as f32 { age = (self.ni - 2) as f32; }
+        let a0 = age as i32;
+        let fr = age - a0 as f32;
+        let v0 = self.line[((w - 1 - a0) & LINE_MASK) as usize];
+        let v1 = self.line[((w - 2 - a0) & LINE_MASK) as usize];
+        v0 + fr * (v1 - v0)
+    }
+    #[inline]
+    fn add(&mut self, w: i32, age: f32, v: f32) {
+        let mut age = age;
+        if age < 0.0 { age = 0.0; }
+        if age > (self.ni - 2) as f32 { age = (self.ni - 2) as f32; }
+        let a0 = age as i32;
+        let fr = age - a0 as f32;
+        self.line[((w - 1 - a0) & LINE_MASK) as usize] += v * (1.0 - fr);
+        self.line[((w - 2 - a0) & LINE_MASK) as usize] += v * fr;
+    }
+    /// Displacement at position x (0 nut .. 1 bridge).
+    #[inline]
+    fn disp(&self, w: i32, half: f32, x: f32) -> f32 {
+        self.read(w, half * (1.0 + x)) - self.read(w, half * (1.0 - x))
+    }
+    /// Adds displacement d at position x (half to each travelling wave).
+    #[inline]
+    fn push(&mut self, w: i32, half: f32, x: f32, d: f32) {
+        self.add(w, half * (1.0 + x), 0.5 * d);
+        self.add(w, half * (1.0 - x), -0.5 * d);
+    }
+    #[inline]
+    fn aperture(&self, w: i32, half: f32, x: f32) -> f32 {
+        let ap = 0.02f32;
+        0.25 * self.disp(w, half, x - ap) + 0.5 * self.disp(w, half, x) + 0.25 * self.disp(w, half, x + ap)
+    }
+    #[inline]
+    fn damp_at(&mut self, w: i32, half: f32, x: f32, amt: f32) {
+        let y = self.disp(w, half, x);
+        self.push(w, half, x, -amt * y);
+    }
+    #[inline]
+    fn buzz(&mut self, w: i32, half: f32, th: f32) {
+        let xb = 0.04f32;
+        let y = self.disp(w, half, xb);
+        if y > th { self.push(w, half, xb, -0.9 * (y - th)); }
+        else if y < -th { self.push(w, half, xb, -0.9 * (y + th)); }
+    }
+
+    /// The bridge: cubic Lagrange read at d_cur, dispersion allpasses, loss filter.
+    #[inline]
+    fn bridge(&mut self, w: i32) -> f32 {
+        let dd = self.d_cur;
+        let n = dd as i32;
+        let f = dd - n as f32;
+        let xm1 = self.line[((w - (n - 1)) & LINE_MASK) as usize];
+        let x0 = self.line[((w - n) & LINE_MASK) as usize];
+        let x1 = self.line[((w - (n + 1)) & LINE_MASK) as usize];
+        let x2 = self.line[((w - (n + 2)) & LINE_MASK) as usize];
+        let mut y = -f * (f - 1.0) * (f - 2.0) * (1.0 / 6.0) * xm1 + (f + 1.0) * (f - 1.0) * (f - 2.0) * 0.5 * x0
+            - (f + 1.0) * f * (f - 2.0) * 0.5 * x1 + (f + 1.0) * f * (f - 1.0) * (1.0 / 6.0) * x2;
+        if self.disp_c != 0.0 {
+            let c = self.disp_c;
+            for st in 0..DISP_STAGES {
+                let out = c * y + self.disp_x1[st] - c * self.disp_y1[st];
+                self.disp_x1[st] = y;
+                self.disp_y1[st] = out;
+                y = out;
+            }
+        }
+        // A tiny alternating offset (~-360 dBFS) keeps every recursive filter out of denormals.
+        y = self.loss_g * (1.0 - self.loss_a) * y + self.loss_a * self.loss_y1 + if (w & 1) != 0 { 1e-18 } else { -1e-18 };
+        self.loss_y1 = y;
+        y
+    }
+}
+
+/// Everything a string holds except its scratch buffer; cleared as a whole on a fresh note.
+#[derive(Clone, Copy)]
+struct State {
+    sr: f32,
+    k48: f32,
+    sounding: bool,
+    w: i32,
+    pol: [Pol; 2],
+    pol2_on: bool,
+    half_len: f32,
+    f0: f32,
+    tension_mult: f32,
+    rot_c: f32,
+    rot_s: f32,
+    cache_valid: bool,
+    cache_f: f32,
+    cache_rel: f32,
+    cache_sp: StringParams,
+    ctl_count: i32,
+    rel_mix: f32,
+    energy: f32,
+    vel01: f32,
+    exc_type: i32,
+    exc_t: i32,
+    exc_len: i32,
+    exc_amp: f32,
+    exc_lp: f32,
+    exc_lp_a: f32,
+    exc_env: f32,
+    exc_decay: f32,
+    hammer_pos: f32,
+    hammer_vel: f32,
+    hammer_m_inv: f32,
+    hammer_k: f32,
+    hammer_on: bool,
+    bow_env: f32,
+    rng: u32,
+    body_b0: [f32; BODY_MODES],
+    body_a1: [f32; BODY_MODES],
+    body_a2: [f32; BODY_MODES],
+    body_x1: [f32; BODY_MODES],
+    body_x2: [f32; BODY_MODES],
+    body_y1: [f32; BODY_MODES],
+    body_y2: [f32; BODY_MODES],
+    dc_x1: f32,
+    dc_y1: f32,
+    dc_x1b: f32,
+    dc_y1b: f32,
+    mute_cur: f32,
+    tap_t: i32,
+    tap_len: i32,
+    tap_amp: f32,
+    snap_env: f32,
+    snap_decay: f32,
+    choked: bool,
+    len_frac: f32,
+    gauge: f32,
+    pk_prev: [[f32; 2]; 2],
+    pk_b0: f32,
+    pk_b1: f32,
+    pk_b2: f32,
+    pk_a1: f32,
+    pk_a2: f32,
+    pk_x1: [f32; 2],
+    pk_x2: [f32; 2],
+    pk_y1: [f32; 2],
+    pk_y2: [f32; 2],
+    silence: f32,
+}
+
+impl State {
+    const ZERO: State = State {
+        sr: 0.0, k48: 0.0, sounding: false, w: 0, pol: [Pol::ZERO; 2], pol2_on: false, half_len: 0.0,
+        f0: 0.0, tension_mult: 0.0, rot_c: 0.0, rot_s: 0.0, cache_valid: false, cache_f: 0.0,
+        cache_rel: 0.0, cache_sp: StringParams::ZERO, ctl_count: 0, rel_mix: 0.0, energy: 0.0,
+        vel01: 0.0, exc_type: 0, exc_t: 0, exc_len: 0, exc_amp: 0.0, exc_lp: 0.0, exc_lp_a: 0.0,
+        exc_env: 0.0, exc_decay: 0.0, hammer_pos: 0.0, hammer_vel: 0.0, hammer_m_inv: 0.0,
+        hammer_k: 0.0, hammer_on: false, bow_env: 0.0, rng: 0, body_b0: [0.0; BODY_MODES],
+        body_a1: [0.0; BODY_MODES], body_a2: [0.0; BODY_MODES], body_x1: [0.0; BODY_MODES],
+        body_x2: [0.0; BODY_MODES], body_y1: [0.0; BODY_MODES], body_y2: [0.0; BODY_MODES],
+        dc_x1: 0.0, dc_y1: 0.0, dc_x1b: 0.0, dc_y1b: 0.0, mute_cur: 0.0, tap_t: 0, tap_len: 0,
+        tap_amp: 0.0, snap_env: 0.0, snap_decay: 0.0, choked: false, len_frac: 0.0, gauge: 0.0,
+        pk_prev: [[0.0; 2]; 2], pk_b0: 0.0, pk_b1: 0.0, pk_b2: 0.0, pk_a1: 0.0, pk_a2: 0.0,
+        pk_x1: [0.0; 2], pk_x2: [0.0; 2], pk_y1: [0.0; 2], pk_y2: [0.0; 2], silence: 0.0,
+    };
+}
+
+/// One physical string of the instrument.
+pub struct GbString {
+    s: State,
+    scratch: [f32; LINE_LEN], // note-on pluck shape, legato resampling
+}
+
+#[inline] fn clampf(v: f32, lo: f32, hi: f32) -> f32 { if v < lo { lo } else if v > hi { hi } else { v } }
+#[inline] fn clamp01(v: f32) -> f32 { clampf(v, 0.0, 1.0) }
+// fminf/fmaxf: the non-NaN argument wins, like C's.
+#[inline] fn fminf(a: f32, b: f32) -> f32 { a.min(b) }
+#[inline] fn fmaxf(a: f32, b: f32) -> f32 { a.max(b) }
+
+#[inline]
+fn rng_bipolar(s: &mut u32) -> f32 {
+    *s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+    (*s >> 8) as f32 * (1.0 / 8388608.0) - 1.0
+}
+
+/// Phase delay (samples) at radian frequency w of the first-order allpass (c + z^-1)/(1 + c z^-1).
+fn allpass_phase_delay(c: f32, w: f32) -> f32 {
+    let sw = w.sin();
+    let cw = w.cos();
+    let phase = -sw.atan2(c + cw) + (c * sw).atan2(1.0 + c * cw);
+    -phase / w
+}
+
+impl GbString {
+    /// Clears the string and sets its sample rate. Allocates; call off the audio thread.
+    pub fn new(sample_rate: f32, seed: u32) -> Box<GbString> {
+        let mut b: Box<GbString> = Box::new(GbString { s: State::ZERO, scratch: [0.0; LINE_LEN] });
+        b.init(sample_rate, seed);
+        b
+    }
+
+    /// Clears the string and sets its sample rate (no allocation).
+    pub fn init(&mut self, sample_rate: f32, seed: u32) {
+        self.s = State::ZERO;
+        self.scratch = [0.0; LINE_LEN];
+        let s = &mut self.s;
+        s.sr = if sample_rate > 8000.0 { sample_rate } else { 48000.0 };
+        s.k48 = 48000.0 / s.sr;
+        s.rng = 0x9e3779b9u32 ^ seed.wrapping_mul(2654435761);
+        s.len_frac = 1.0;
+        s.gauge = 0.5;
+    }
+
+    /// True once the string has fallen silent (nothing to render until the next note).
+    pub fn is_silent(&self) -> bool {
+        !self.s.sounding || self.s.silence > 0.3 * self.s.sr
+    }
+
+    /// The loop's current delay (samples): the pitch the string is at, for tests.
+    pub fn loop_delay(&self) -> f32 { self.s.pol[0].d_cur }
+
+    /// Another note took this string: mute it out.
+    pub fn is_choked(&self) -> bool { self.s.choked }
+
+    /// Clears what the string holds, keeping its sample rate, rng, length and gauge.
+    fn clear(&mut self) {
+        let (sr, k48, rng, lf, g) = (self.s.sr, self.s.k48, self.s.rng, self.s.len_frac, self.s.gauge);
+        self.s = State::ZERO;
+        let s = &mut self.s;
+        s.sr = sr; s.k48 = k48; s.rng = rng; s.len_frac = lf; s.gauge = g;
+    }
+
+    #[inline]
+    fn string_pos(&self, pct: f32) -> f32 {
+        clampf(pct / 100.0 / fmaxf(self.s.len_frac, 0.25), 0.01, 0.5)
+    }
+
+    fn update_coeffs(&mut self, sp: &StringParams, hz: f32) {
+        let s = &mut self.s;
+        let mut f = clampf(hz, 16.0, 7000.0);
+        s.tension_mult = 1.0 + fminf(0.025, (sp.nonlinear / 100.0) * 0.4 * s.energy);
+        f *= s.tension_mult;
+        if s.cache_valid && (f / s.cache_f - 1.0).abs() < 0.0002 && (s.rel_mix - s.cache_rel).abs() < 0.002
+            && s.cache_sp.same_bits(sp) {
+            return;
+        }
+        s.cache_valid = true; s.cache_f = f; s.cache_rel = s.rel_mix; s.cache_sp = *sp;
+
+        const TYPE_DECAY: [f32; 4] = [1.0, 0.85, 0.7, 0.6];
+        const TYPE_DAMP: [f32; 4] = [0.0, 0.3, 0.6, 0.5];
+        const TYPE_STIFF: [f32; 4] = [1.0, 0.8, 0.6, 0.3];
+        let mut stype = (sp.string_type + 0.5) as i32;
+        if !(0..STRTYPE_COUNT).contains(&stype) { stype = STRTYPE_ROUND; }
+        let stype = stype as usize;
+        let age = clamp01(sp.string_age / 100.0);
+        let t60 = clampf(sp.decay, 0.05, 30.0) * (261.63f32 / f).powf(clamp01(sp.decay_keytrack / 100.0))
+            * TYPE_DECAY[stype] * (1.0 - 0.5 * age);
+        let mut tr = clampf(sp.release, 0.01, 10.0);
+        if tr > t60 { tr = t60; }
+        let td = t60;
+        let t = (t60.ln() + (tr.ln() - t60.ln()) * s.rel_mix).exp();
+
+        let mut d = clamp01(sp.damping / 100.0);
+        d += (1.0 - d) * TYPE_DAMP[stype];
+        d += (1.0 - d) * 0.5 * age;
+        if s.gauge >= 0.0 { d += (1.0 - d) * 0.25 * s.gauge; }
+        let hi_ratio = 1.0 - 0.967 * d.powf(0.8);
+
+        let stiff = clamp01(sp.stiffness / 100.0);
+        let mut c = 0.0f32;
+        if stiff > 0.005 {
+            let mut b = 0.01 * stiff.powf(2.0) * TYPE_STIFF[stype];
+            if s.gauge >= 0.0 {
+                let th = 0.35 + s.gauge;
+                b *= fminf(8.0, 1.2 * th * th / (s.len_frac * s.len_frac));
+            }
+            let w0 = 2.0 * PI * f / s.sr;
+            let mut n_ref = 8i32;
+            while n_ref > 2 && n_ref as f32 * w0 * (1.0 + b * (n_ref * n_ref) as f32).sqrt() > 0.85 * PI { n_ref -= 1; }
+            let stretch = (1.0 + b * (n_ref * n_ref) as f32).sqrt();
+            let wn = n_ref as f32 * w0 * stretch;
+            let need = (s.sr / f) * (1.0 - 1.0 / stretch) / DISP_STAGES as f32;
+            let (mut lo, mut hi) = (-0.9f32, 0.0f32);
+            for _ in 0..20 {
+                let mid = 0.5 * (lo + hi);
+                let got = allpass_phase_delay(mid, w0) - allpass_phase_delay(mid, wn);
+                if got < need { hi = mid; } else { lo = mid; }
+            }
+            c = 0.5 * (lo + hi);
+        }
+
+        let pol2 = sp.pol_detune > 0.01 || sp.pol_coupling > 0.01 || sp.pol_width > 0.01;
+        if pol2 && !s.pol2_on { s.pol[1] = Pol::ZERO; } // starts silent, not with stale audio
+        s.pol2_on = pol2;
+
+        for p in 0..(if pol2 { 2 } else { 1 }) {
+            let sr = s.sr;
+            let pp = &mut s.pol[p];
+            let fp = if p != 0 { f * (clampf(sp.pol_detune, 0.0, 20.0) / 1200.0).exp2() } else { f };
+            let tp = if p != 0 { td * 0.85 } else { td };
+            let tg = if p != 0 { t * 0.85 } else { t };
+            let w = 2.0 * PI * fp / sr;
+            let g0 = 10.0f32.powf(-3.0 / (tp * fp));
+            let rp = if p != 0 { hi_ratio * 0.8 } else { hi_ratio };
+            let gh = 10.0f32.powf(-3.0 / (tp * rp * fp));
+            let wh = fminf(8.0 * w, 0.9 * PI);
+            let q = gh / g0;
+            let (mut lo, mut hi, mut ap) = (0.0f32, 0.995f32, 0.0f32);
+            for _ in 0..18 {
+                ap = 0.5 * (lo + hi);
+                let hw = 1.0 / (1.0 - 2.0 * ap * w.cos() + ap * ap).sqrt();
+                let hh = 1.0 / (1.0 - 2.0 * ap * wh.cos() + ap * ap).sqrt();
+                if hh / hw > q { lo = ap; } else { hi = ap; }
+            }
+            let h_w = (1.0 - ap) / (1.0 - 2.0 * ap * w.cos() + ap * ap).sqrt();
+            pp.loss_a = ap;
+            let g_now = 10.0f32.powf(-3.0 / (tg * fp));
+            pp.loss_g = fminf(0.99999, g_now / h_w);
+            let d_loss = (ap * w.sin()).atan2(1.0 - ap * w.cos()) / w;
+            pp.disp_c = c;
+            let d_disp = if c != 0.0 { DISP_STAGES as f32 * allpass_phase_delay(c, w) } else { 0.0 };
+            pp.d_offset = d_loss + d_disp;
+            pp.pitch_k = fp / fmaxf(hz, 1.0);
+            let target = clampf(sr / fp - pp.d_offset, 2.0, (LINE_LEN - 8) as f32);
+            pp.d_target = target;
+            if pp.d_cur <= 0.0 { pp.d_cur = target; }
+            pp.ni = target as i32;
+        }
+        s.half_len = 0.5 * s.pol[0].d_target;
+        let th = 2.0 * PI * 0.6 * clamp01(sp.pol_coupling / 100.0) / f;
+        s.rot_c = th.cos(); s.rot_s = th.sin();
+        s.f0 = f;
+
+        let scale = ((50.0 - clampf(sp.body_size, 0.0, 100.0)) / 50.0).exp2();
+        for m in 0..BODY_MODES {
+            let r = (-PI * BODY_BW[m] * scale / s.sr).exp();
+            let fw = 2.0 * PI * fminf(BODY_FREQ[m] * scale, 8000.0) / s.sr;
+            s.body_a1[m] = -2.0 * r * fw.cos();
+            s.body_a2[m] = r * r;
+            s.body_b0[m] = 0.5 * (1.0 - r * r);
+        }
+
+        let pw = 2.0 * PI * clampf(sp.pickup_res, 500.0, 8000.0) / s.sr;
+        let pq = 0.5 + clamp01(sp.pickup_q / 100.0) * 5.5;
+        let alpha = pw.sin() / (2.0 * pq);
+        let cw = pw.cos();
+        let a0 = 1.0 + alpha;
+        s.pk_b0 = 0.5 * (1.0 - cw) / a0; s.pk_b1 = (1.0 - cw) / a0; s.pk_b2 = s.pk_b0;
+        s.pk_a1 = -2.0 * cw / a0; s.pk_a2 = (1.0 - alpha) / a0;
+    }
+
+    /// Triangular displacement peaking at x0, rounded by a forward-backward one-pole.
+    fn add_pluck_shape(&mut self, p: usize, x0: f32, amp: f32, width: f32) {
+        let w = self.s.w;
+        let pp = &mut self.s.pol[p];
+        let n = pp.ni.max(0) as usize;
+        let half = 0.5 * pp.ni as f32;
+        let sh = &mut self.scratch;
+        for a in 0..n {
+            let left = (a as f32) < half;
+            let mut x = if left { 1.0 - a as f32 / half } else { a as f32 / half - 1.0 };
+            x = clamp01(x);
+            let y = if x < x0 { x / x0 } else { (1.0 - x) / (1.0 - x0) };
+            sh[a] = (if left { -0.5 } else { 0.5 }) * amp * y;
+        }
+        let k = (-1.0 / fmaxf(0.3, width)).exp();
+        let mut st = 0.0f32;
+        for v in sh.iter_mut().take(n) { st += (1.0 - k) * (*v - st); *v = st; }
+        st = 0.0;
+        for v in sh[..n].iter_mut().rev() { st += (1.0 - k) * (*v - st); *v = st; }
+        for (a, v) in sh.iter().enumerate().take(n) { pp.line[((w - 1 - a as i32) & LINE_MASK) as usize] += *v; }
+    }
+
+    fn excite(&mut self, sp: &StringParams, velocity: i32, fresh: bool) {
+        self.s.vel01 = clamp01(velocity as f32 / 127.0);
+        let mut ty = sp.exciter as i32;
+        if !(0..EXC_COUNT).contains(&ty) { ty = EXC_PLUCK; }
+        self.s.exc_type = ty;
+        const TYPE_BRIGHT: [f32; 4] = [1.0, 0.85, 0.7, 0.75];
+        let mut stype = (sp.string_type + 0.5) as i32;
+        if !(0..STRTYPE_COUNT).contains(&stype) { stype = STRTYPE_ROUND; }
+        let vel01 = self.s.vel01;
+        let bright = clamp01((sp.exc_bright / 100.0 + (sp.exc_vel_bright / 100.0) * (vel01 - 0.65) * 1.2)
+            * TYPE_BRIGHT[stype as usize] * (1.0 - 0.3 * clamp01(sp.string_age / 100.0)));
+        let hard = clamp01(sp.exc_hardness / 100.0);
+        let noise = clamp01(sp.exc_noise / 100.0);
+        let fc = 150.0 * (bright * 7.0).exp2();
+        let sr = self.s.sr;
+        let k48 = self.s.k48;
+        self.s.exc_lp_a = (-2.0 * PI * fminf(fc, 20000.0) / sr).exp();
+        let x0 = self.string_pos(sp.pluck_pos);
+
+        self.s.choked = false;
+        self.s.snap_env = 0.0;
+        if !fresh && ty != EXC_BOW {
+            for p in 0..2 { for v in self.s.pol[p].line.iter_mut() { *v *= 0.35; } }
+        }
+        self.s.exc_t = 0; self.s.exc_len = 0; self.s.exc_amp = 0.0; self.s.hammer_on = false;
+        self.s.exc_env = 1.0;
+        let ni0 = self.s.pol[0].ni as f32;
+        match ty {
+            EXC_PLUCK | EXC_PICK => {
+                let sharp = clamp01(0.55 * bright + 0.45 * hard + if ty == EXC_PICK { 0.35 } else { 0.0 });
+                let width = 0.3 + (1.0 - sharp) * (1.0 - sharp) * 0.12 * ni0;
+                self.add_pluck_shape(0, x0, 0.5, width);
+                if self.s.pol2_on { self.add_pluck_shape(1, x0, 0.5 * POL2_SHARE, width); }
+                self.s.exc_len = (sr * (0.0008 + (1.0 - hard) * 0.003)) as i32;
+                self.s.exc_amp = noise * if ty == EXC_PICK { 0.25 } else { 0.08 };
+            }
+            EXC_HAMMER => {
+                let mut contact = (20.0 + (1.0 - hard).powf(1.5) * 260.0) / k48;
+                contact = fminf(contact, fmaxf(4.0, 0.4 * ni0));
+                let s = &mut self.s;
+                s.hammer_m_inv = 1.0 / contact;
+                s.hammer_k = 0.3 + hard * hard * 30.0;
+                s.hammer_vel = (0.15 + 0.85 * s.vel01) * 4.0 / contact;
+                s.hammer_pos = s.pol[0].disp(s.w, s.half_len, x0);
+                s.hammer_on = true;
+                s.exc_len = contact as i32;
+                s.exc_amp = noise * 0.03;
+            }
+            EXC_NOISE => {
+                let s = &mut self.s;
+                s.exc_len = (sr * (0.002 + (1.0 - hard) * (1.0 - hard) * 0.08)) as i32;
+                s.exc_amp = fminf(0.5, (0.25 + 0.75 * s.vel01) * 14.0 / (s.exc_len as f32).sqrt());
+            }
+            EXC_SLAP => {
+                let mut contact = (6.0 + (1.0 - hard) * 18.0) / k48;
+                contact = fminf(contact, fmaxf(3.0, 0.3 * ni0));
+                let s = &mut self.s;
+                s.hammer_m_inv = 1.0 / contact;
+                s.hammer_k = 40.0 + hard * 60.0;
+                s.hammer_vel = (0.3 + 0.7 * s.vel01) * 6.0 / contact;
+                s.hammer_pos = s.pol[0].disp(s.w, s.half_len, x0);
+                s.hammer_on = true;
+                s.exc_len = (0.001 * sr) as i32;
+                s.exc_amp = 0.12 + 0.25 * noise;
+                s.snap_env = 0.4 + 0.6 * s.vel01;
+                s.snap_decay = (-1.0 / (0.06 * sr)).exp();
+            }
+            EXC_POP => {
+                let amp = 0.35 + 0.35 * vel01;
+                self.add_pluck_shape(0, x0, amp, 0.3);
+                if self.s.pol2_on { self.add_pluck_shape(1, x0, amp * POL2_SHARE, 0.3); }
+                let s = &mut self.s;
+                s.exc_len = (0.0015 * sr) as i32;
+                s.exc_amp = 0.08 + 0.2 * noise;
+                s.snap_env = 0.6 + 0.4 * s.vel01;
+                s.snap_decay = (-1.0 / (0.09 * sr)).exp();
+            }
+            _ => { // EXC_BOW
+                self.s.exc_len = (sr * 0.03) as i32;
+                self.s.exc_amp = noise * 0.01;
+            }
+        }
+        self.s.exc_decay = if self.s.exc_len > 0 { (-5.0 / self.s.exc_len as f32).exp() } else { 0.0 };
+    }
+
+    /// A velocity pickup must not hear a shape written straight into the loop as one huge spike.
+    fn pickup_resync(&mut self, sp: &StringParams) {
+        let xps = [self.string_pos(sp.pickup_pos), self.string_pos(sp.pickup2_pos)];
+        let s = &mut self.s;
+        let w = s.w;
+        for k in 0..2 { for p in 0..2 { s.pk_prev[k][p] = s.pol[p].aperture(w, s.half_len, xps[k]); } }
+    }
+
+    fn legato_event(&mut self, sp: &StringParams, event: i32, velocity: i32) {
+        let amt = clamp01(sp.legato_amt / 100.0) * (0.3 + 0.7 * clamp01(velocity as f32 / 127.0));
+        if amt <= 0.0 { return; }
+        let npol = if self.s.pol2_on { 2 } else { 1 };
+        let k = if event == 1 { 0.9 } else { 0.95 };
+        for p in 0..npol { for v in self.s.pol[p].line.iter_mut() { *v *= k; } }
+        if event == 1 {
+            self.s.tap_t = 0; self.s.tap_len = (0.002 * self.s.sr) as i32; self.s.tap_amp = 0.35 * amt;
+        } else {
+            self.add_pluck_shape(0, 0.05, 0.25 * amt, 2.0);
+            if self.s.pol2_on { self.add_pluck_shape(1, 0.05, 0.25 * amt * POL2_SHARE, 2.0); }
+            self.pickup_resync(sp);
+        }
+    }
+
+    /// Plucks/strikes the string for a new note at `hz`, `velocity` 1-127, fretted so the
+    /// vibrating length is `len_frac` of the open string, on a string of thickness `gauge` (0..1).
+    pub fn note_on(&mut self, sp: &StringParams, hz: f32, velocity: i32, len_frac: f32, gauge: f32) {
+        let fresh = self.is_silent();
+        if fresh { self.clear(); }
+        let s = &mut self.s;
+        s.sounding = true; s.silence = 0.0;
+        s.len_frac = len_frac; s.gauge = gauge;
+        s.rel_mix = 0.0;
+        s.mute_cur = clamp01(sp.mute / 100.0);
+        s.cache_valid = false;
+        self.update_coeffs(sp, hz);
+        self.s.ctl_count = CTL_INTERVAL;
+        self.excite(sp, velocity, fresh);
+        self.pickup_resync(sp);
+    }
+
+    /// The same string moves to a new fret while sounding: `event` 1 = hammer-on, 2 = pull-off,
+    /// 0 = just change pitch (a slide's glide is the caller's business).
+    pub fn legato(&mut self, sp: &StringParams, hz: f32, velocity: i32, len_frac: f32, event: i32) {
+        if self.is_silent() { let g = self.s.gauge; self.note_on(sp, hz, velocity, len_frac, g); return; }
+        self.s.len_frac = len_frac;
+        self.s.rel_mix = 0.0; self.s.choked = false; self.s.silence = 0.0;
+        self.s.cache_valid = false;
+        let d_old = [self.s.pol[0].d_cur, self.s.pol[1].d_cur];
+        self.update_coeffs(sp, hz);
+        self.s.ctl_count = CTL_INTERVAL;
+        if event == 1 || event == 2 {
+            // Resample the period in the loop to the new length (no seam at the cut).
+            let npol = if self.s.pol2_on { 2 } else { 1 };
+            let w = self.s.w;
+            for p in 0..npol {
+                let pp = &mut self.s.pol[p];
+                let (n0, n1) = (d_old[p], pp.d_target);
+                if n0 < 2.0 || n1 < 2.0 || (n0 / n1 - 1.0).abs() < 0.01 { continue; }
+                let mut m = n1 as i32;
+                if m > LINE_LEN as i32 - 8 { m = LINE_LEN as i32 - 8; }
+                let r = n0 / n1;
+                for a in 0..m {
+                    let pos = a as f32 * r;
+                    let i0 = pos as i32;
+                    let fr = pos - i0 as f32;
+                    let y0 = pp.line[((w - 1 - i0) & LINE_MASK) as usize];
+                    let y1 = pp.line[((w - 2 - i0) & LINE_MASK) as usize];
+                    self.scratch[a as usize] = y0 + fr * (y1 - y0);
+                }
+                for a in 0..m { pp.line[((w - 1 - a) & LINE_MASK) as usize] = self.scratch[a as usize]; }
+            }
+            for p in 0..2 { self.s.pol[p].d_cur = self.s.pol[p].d_target; }
+            self.s.half_len = 0.5 * self.s.pol[0].d_cur;
+            self.pickup_resync(sp);
+            self.legato_event(sp, event, velocity);
+        }
+    }
+
+    /// Another note took this string: it is stopped quickly (a fretting finger).
+    pub fn choke(&mut self) {
+        if !self.is_silent() { self.s.choked = true; }
+    }
+
+    /// One output sample at the current pitch `hz`. `released`: the note is off (the damper).
+    /// `mute_ext` 0..1 adds to the Mute control live. Returns (mono, left, right).
+    pub fn process(&mut self, sp: &StringParams, hz: f32, released: bool, mute_ext: f32) -> (f32, f32, f32) {
+        if self.is_silent() { return (0.0, 0.0, 0.0); }
+        {
+            let s = &mut self.s;
+            s.rel_mix += ((if released { 1.0 } else { 0.0 }) - s.rel_mix) * 0.002 * s.k48;
+            if s.choked { s.mute_cur += (1.0 - s.mute_cur) * 0.02 * s.k48; }
+            else { s.mute_cur += (clamp01(sp.mute / 100.0 + mute_ext) - s.mute_cur) * 0.004 * s.k48; }
+            s.ctl_count -= 1;
+        }
+        if self.s.ctl_count <= 0 { self.update_coeffs(sp, hz); self.s.ctl_count = CTL_INTERVAL; }
+
+        // 1. Bridge.
+        let npol = if self.s.pol2_on { 2 } else { 1 };
+        {
+            let s = &mut self.s;
+            for p in 0..npol {
+                let pp = &mut s.pol[p];
+                pp.d_cur = clampf(s.sr / (fmaxf(hz, 1.0) * pp.pitch_k) - pp.d_offset, 2.0, (LINE_LEN - 8) as f32);
+            }
+            s.half_len = 0.5 * s.pol[0].d_cur;
+            let w = s.w;
+            let mut y0 = s.pol[0].bridge(w);
+            let mut y1 = if s.pol2_on { s.pol[1].bridge(w) } else { 0.0 };
+            if s.pol2_on {
+                if s.rot_s != 0.0 {
+                    let a = s.rot_c * y0 + s.rot_s * y1;
+                    let b = -s.rot_s * y0 + s.rot_c * y1;
+                    y0 = a; y1 = b;
+                }
+                s.pol[1].line[(w & LINE_MASK) as usize] = y1;
+            }
+            s.pol[0].line[(w & LINE_MASK) as usize] = y0;
+            s.w = (w + 1) & LINE_MASK;
+        }
+        let x0 = self.string_pos(sp.pluck_pos);
+        let xps = [self.string_pos(sp.pickup_pos), self.string_pos(sp.pickup2_pos)];
+        let s = &mut self.s;
+        let w = s.w;
+        let half = s.half_len;
+
+        // 2. Touch points: a harmonic node, a fret.
+        let node = (sp.harmonic_node + 0.5) as i32;
+        let hamt = clamp01(sp.harmonic_amt / 100.0);
+        if node >= 2 && hamt > 0.0 {
+            let xh = 1.0 / node as f32;
+            for p in 0..npol { s.pol[p].damp_at(w, half, xh, 0.5 * hamt); }
+        }
+        let buzz = clamp01(sp.buzz / 100.0);
+        let mut th = if buzz > 0.0 { 0.02 + (1.0 - buzz) * 0.3 } else { 1e9 };
+        if s.snap_env > 0.002 {
+            th = fminf(th, 0.03 + 0.4 * (1.0 - s.snap_env));
+            s.snap_env *= s.snap_decay;
+        }
+        if th < 1e8 { for p in 0..npol { s.pol[p].buzz(w, half, th); } }
+
+        // Release damper and palm mute: touches near the bridge.
+        if s.rel_mix > 0.002 {
+            let amt = 0.12 * s.rel_mix;
+            for p in 0..npol { s.pol[p].damp_at(w, half, 0.93, amt); }
+        }
+        if s.mute_cur > 0.0005 {
+            let amt = 0.45 * s.mute_cur;
+            for p in 0..npol {
+                s.pol[p].damp_at(w, half, 0.90, amt);
+                s.pol[p].damp_at(w, half, 0.94, amt);
+            }
+        }
+
+        // 3. Excitation.
+        let mut e = 0.0f32;
+        if s.exc_t < s.exc_len {
+            if s.exc_t == 0 { s.exc_env = 1.0; }
+            e += s.exc_amp * s.exc_env * rng_bipolar(&mut s.rng);
+            s.exc_env *= s.exc_decay;
+            s.exc_t += 1;
+        }
+        if s.tap_t < s.tap_len {
+            let ph = s.tap_t as f32 / s.tap_len as f32;
+            let tap = s.tap_amp * (1.0 - (2.0 * PI * ph).cos()) / s.tap_len as f32;
+            for p in 0..npol { s.pol[p].push(w, half, 0.03, if p != 0 { tap * POL2_SHARE } else { tap }); }
+            s.tap_t += 1;
+        }
+        if s.hammer_on {
+            let ys = s.pol[0].disp(w, half, x0);
+            let comp = s.hammer_pos - ys;
+            let force = if comp > 0.0 { fminf(0.25 * s.k48, s.hammer_k * comp * comp.sqrt()) } else { 0.0 };
+            s.hammer_vel -= force * s.hammer_m_inv;
+            s.hammer_pos += s.hammer_vel;
+            if (comp <= 0.0 && s.hammer_vel < 0.0) || s.exc_t as f32 > 20000.0 / s.k48 { s.hammer_on = false; }
+            e += force;
+        }
+        s.exc_lp += (1.0 - s.exc_lp_a) * (e - s.exc_lp);
+        if s.exc_lp.abs() < 1e-12 { s.exc_lp = 0.0; }
+        e = s.exc_lp;
+        if s.exc_type == EXC_BOW {
+            let target = if released { 0.0 } else { 1.0 };
+            s.bow_env += (target - s.bow_env) * (if target > s.bow_env { 0.0008 } else { 0.0015 }) * s.k48;
+            let vs = s.pol[0].disp(w, half, x0);
+            let vb = s.bow_env * (0.03 + 0.14 * clamp01(sp.bow_speed / 100.0)) * (0.4 + 0.6 * s.vel01);
+            let dv = vb - vs;
+            let slope = 5.0 - 4.0 * clamp01(sp.bow_pressure / 100.0);
+            let u = (dv * slope).abs() + 0.75;
+            let u2 = u * u;
+            let stick = 1.0 / (u2 * u2);
+            e += dv * fminf(1.0, stick);
+        }
+        if e.abs() > 1e-12 {
+            s.pol[0].push(w, half, x0, e);
+            if s.pol2_on { s.pol[1].push(w, half, x0, e * POL2_SHARE); }
+        }
+
+        // 4. Pickups, body, output.
+        let magnetic = sp.pickup_type >= 0.5;
+        let mix = clamp01(sp.pickup_mix / 100.0);
+        let mut pk = [0.0f32; 2];
+        let vnorm = s.sr / (2.0 * PI * fmaxf(s.f0, 20.0));
+        for k in 0..2 {
+            let wk = if k != 0 { mix } else { 1.0 - mix };
+            if wk <= 0.0 { continue; }
+            for p in 0..npol {
+                let y = if magnetic {
+                    let y = s.pol[p].aperture(w, half, xps[k]);
+                    let v = 0.38 * (y - s.pk_prev[k][p]) * vnorm;
+                    s.pk_prev[k][p] = y;
+                    v
+                } else {
+                    s.pol[p].disp(w, half, xps[k])
+                };
+                pk[p] += wk * y;
+            }
+        }
+        let (p0, p1) = (pk[0], pk[1]);
+        let e0 = s.pol[0].disp(w, half, xps[0]);
+        s.energy += 0.0005 * s.k48 * (4.0 * e0 * e0 - s.energy);
+
+        let mut mono = if s.pol2_on { (p0 + POL2_SHARE * p1) / (1.0 + POL2_SHARE) } else { p0 };
+        let body = clamp01(sp.body / 100.0);
+        if body > 0.0 {
+            let mut bsum = 0.0f32;
+            for m in 0..BODY_MODES {
+                let y = s.body_b0[m] * (mono - s.body_x2[m]) - s.body_a1[m] * s.body_y1[m] - s.body_a2[m] * s.body_y2[m];
+                s.body_x2[m] = s.body_x1[m]; s.body_x1[m] = mono;
+                s.body_y2[m] = s.body_y1[m]; s.body_y1[m] = y;
+                bsum += BODY_GAIN[m] * y;
+            }
+            mono += body * BODY_GAIN_ALL * bsum;
+        }
+        let mut side = if s.pol2_on { clamp01(sp.pol_width / 100.0) * 0.5 * (p0 - p1) } else { 0.0 };
+        if magnetic {
+            let inp = [mono, side];
+            let mut out = [0.0f32; 2];
+            for c in 0..2 {
+                out[c] = s.pk_b0 * inp[c] + s.pk_b1 * s.pk_x1[c] + s.pk_b2 * s.pk_x2[c] - s.pk_a1 * s.pk_y1[c] - s.pk_a2 * s.pk_y2[c];
+                s.pk_x2[c] = s.pk_x1[c]; s.pk_x1[c] = inp[c]; s.pk_y2[c] = s.pk_y1[c]; s.pk_y1[c] = out[c];
+            }
+            mono = out[0]; side = out[1];
+        }
+
+        let dc = 1.0 - 0.005 * s.k48;
+        let mut m_out = mono - s.dc_x1 + dc * s.dc_y1; s.dc_x1 = mono; s.dc_y1 = m_out;
+        let mut s_out = side - s.dc_x1b + dc * s.dc_y1b; s.dc_x1b = side; s.dc_y1b = s_out;
+        let mut gain = OUT_GAIN;
+        if s.exc_type == EXC_BOW { gain *= 0.3 * (261.63 / fmaxf(s.f0, 20.0)).sqrt(); }
+        m_out *= gain; s_out *= gain;
+        if m_out.abs() > 3.0 { let ex = m_out.abs() - 3.0; m_out = (3.0 + ex / (1.0 + ex)).copysign(m_out); }
+        if m_out.abs() < 1e-5 && s.exc_t >= s.exc_len && !s.hammer_on && s.bow_env < 1e-4 { s.silence += 1.0; }
+        else { s.silence = 0.0; }
+        (m_out, 0.70710678 * (m_out + s_out), 0.70710678 * (m_out - s_out))
+    }
+}

@@ -45,13 +45,13 @@ make
 make test
 ```
 
-`make` builds `./gatorbass` and `./gatorbass.clap`. Outside Nix you need a C compiler, `pkg-config`,
+`make` builds `./gatorbass` and `./gatorbass.clap`. Outside Nix you need a C compiler, Rust 1.77 or newer (`cargo`), `pkg-config`,
 ALSA (`libasound2-dev`) and optionally PipeWire (`libpipewire-0.3-dev`); without PipeWire the
 standalone is ALSA-only.
 
 ## Parameters
 
-All parameters live in one table (`src/instrument/gb_params.c`) shared by the plugin, the
+All parameters live in one table (`rust/gatorbass-dsp/src/params.rs`) shared by the plugin, the
 standalone and saved state. Groups:
 
 - **Excitation** -- Exciter (Pluck, Pick, Hammer, Noise, Bow, Slap, Pop), Hardness, Brightness,
@@ -103,8 +103,8 @@ the same values are the plugin's saved state.
 
 | Path | What |
 | --- | --- |
-| `src/engine/` | `gb_string.c/.h`: one physical string (the model). No dependencies but libm. |
-| `src/instrument/` | `gb_params.c/.h`: the parameter table, value text, state format. `gb_instrument.c/.h`: strings, frets, note placement, legato, MIDI. |
+| `rust/gatorbass-dsp/` | The DSP, in Rust (no dependencies): `string.rs` one physical string (the model), `noise.rs` playing noises, `params.rs` the parameter table, value text, state format, `instrument.rs` strings, frets, note placement, legato, MIDI, `ffi.rs` the C interface. |
+| `src/engine/`, `src/instrument/` | C headers declaring the DSP's C interface, for the plugin, the standalone and the tests. |
 | `src/clap/` | The CLAP plugin. |
 | `src/standalone/` | The standalone app (PipeWire/ALSA audio, ALSA sequencer MIDI, offline render). |
 | `tests/` | `make test`: pass/fail checks plus golden fingerprints (`tests/golden.txt`). |
