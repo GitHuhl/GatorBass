@@ -127,3 +127,7 @@ the same values are the plugin's saved state.
 
 After an intended change to the sound, `make test-golden` rewrites `tests/golden.txt`; commit it with
 the change and say why it moved.
+
+## License
+
+MIT (see `LICENSE`). The CLAP headers in `third_party/clap` keep their own license.
