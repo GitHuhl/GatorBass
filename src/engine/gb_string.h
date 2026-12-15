@@ -35,7 +35,7 @@ typedef struct {
     float pickup_pos;     // 1-50: % from the bridge where pickup 1 sits
     float pickup2_pos;    // 1-50: pickup 2
     float pickup_mix;     // 0-100: 0 = pickup 1 only, 100 = pickup 2 only
-    float pickup_type;    // 0 = displacement (ideal point sensor), 1 = single coil (velocity, coil resonance), 2 = humbucker (two coils in series)
+    float pickup_type;    // the bridge pickup: 0 = displacement (ideal point sensor), 1 = single coil (velocity, coil resonance), 2 = humbucker (two coils in series), 3 = split coil
     float pickup_res;     // 500-8000 Hz: magnetic pickup coil/cable resonance
     float pickup_q;       // 0-100: that resonance's height
     float decay;          // 0.05-30 s: time to fall 60 dB at middle C
@@ -56,6 +56,8 @@ typedef struct {
     float string_type;    // GbStringType
     float string_age;     // 0-100: new -> dead
     float legato_amt;     // 0-100: hammer-on tap / pull-off pluck strength
+    float pickup2_type;   // the neck pickup's type + 1 (as pickup_type), or 0 = the same as the bridge pickup
+    float pickup_height;  // 0-100: magnetic pickups' closeness to the string (output, growl)
 } GbStringParams;
 
 void gb_string_default_params(GbStringParams *sp);
@@ -85,6 +87,9 @@ void gb_string_choke(GbString *s);
 // `mute_ext` 0..1 adds to the Mute control live. Writes a stereo pair to out_l/out_r and returns mono.
 float gb_string_process(GbString *s, const GbStringParams *sp, float hz, bool released, float mute_ext,
                         float *out_l, float *out_r);
+
+// How far the fretting hand bends the string up (semitones): its tension, not its pitch.
+void gb_string_set_bend(GbString *s, float semis);
 
 // True once a string has fallen silent (nothing to render until the next note).
 bool gb_string_is_silent(const GbString *s);

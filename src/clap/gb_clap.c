@@ -81,7 +81,7 @@ static void handle_event(GbClap *g, const clap_event_header_t *h) {
         }
         case CLAP_EVENT_NOTE_OFF: case CLAP_EVENT_NOTE_CHOKE: {
             const clap_event_note_t *e = (const clap_event_note_t *)h;
-            if (e->key < 0) gb_inst_all_notes_off(inst); else gb_inst_note_off_ch(inst, e->channel, e->key);
+            if (e->key < 0) gb_inst_all_notes_off(inst); else gb_inst_note_off_ch_vel(inst, e->channel, e->key, (int)(e->velocity * 127.0 + 0.5));
             break;
         }
         case CLAP_EVENT_MIDI: {

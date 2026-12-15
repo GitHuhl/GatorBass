@@ -281,9 +281,9 @@ static void check_extremes(void) {
         offsetof(GbStringParams, buzz), offsetof(GbStringParams, pol_detune), offsetof(GbStringParams, pol_coupling),
         offsetof(GbStringParams, pol_width), offsetof(GbStringParams, body), offsetof(GbStringParams, body_size),
         offsetof(GbStringParams, mute), offsetof(GbStringParams, string_type), offsetof(GbStringParams, string_age),
-        offsetof(GbStringParams, legato_amt) };
-    const float lo[] = {0,0,0,0,0,0, 1,1,1,0,0,500,0, 0.05f,0,0,0.01f,0,0,0,0,0,0,0,0,0,0,0,0,0,0},
-                hi[] = {100,100,100,100,100,100, 50,50,50,100,1,8000,100, 30,100,100,10,100,100,9,100,100,20,100,100,100,100,100,3,100,100};
+        offsetof(GbStringParams, legato_amt), offsetof(GbStringParams, pickup2_type), offsetof(GbStringParams, pickup_height) };
+    const float lo[] = {0,0,0,0,0,0, 1,1,1,0,0,500,0, 0.05f,0,0,0.01f,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0},
+                hi[] = {100,100,100,100,100,100, 50,50,50,100,3,8000,100, 30,100,100,10,100,100,9,100,100,20,100,100,100,100,100,3,100,100, 4,100};
     const double notes[] = { 27.5, 261.63, 4186.0 };
     const float rates[2] = { 44100.0f, 96000.0f };
     int bad = 0; float peak = 0;

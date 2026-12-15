@@ -83,6 +83,7 @@ pub struct Params {
     pub squeak: f32,           // 0-100
     pub finger_noise: f32,     // 0-100
     pub sympathetic: f32,      // 0-100
+    pub humanize: f32,         // 0-100: each note's pluck varies a little (position, force, tone)
 }
 
 const NFLOATS: usize = std::mem::size_of::<Params>() / 4;
@@ -128,7 +129,8 @@ impl ParamInfo {
 const STATE_HEADER: &str = "GatorBass 1";
 
 const EXCITERS: &[&CStr] = &[c"Pluck", c"Pick", c"Hammer", c"Noise", c"Bow", c"Slap", c"Pop"];
-const PICKUP_TYPES: &[&CStr] = &[c"Displacement", c"Single Coil", c"Humbucker"];
+const PICKUP_TYPES: &[&CStr] = &[c"Displacement", c"Single Coil", c"Humbucker", c"Split Coil"];
+const PICKUP2_TYPES: &[&CStr] = &[c"Same as Bridge", c"Displacement", c"Single Coil", c"Humbucker", c"Split Coil"];
 const STRING_TYPES: &[&CStr] = &[c"Roundwound", c"Halfwound", c"Flatwound", c"Nylon"];
 const STRING_SETS: &[&CStr] = &[c"Bass 4 (EADG)", c"Bass 5 (BEADG)", c"Bass 6 (BEADGC)", c"Guitar (EADGBE)"];
 const STRING_PICKS: &[&CStr] = &[c"Auto", c"1", c"2", c"3", c"4", c"5", c"6"];
@@ -170,12 +172,14 @@ pub static PARAMS: &[ParamInfo] = &[
     p!(16, c"string_type", c"String Type", c"String", 0, 3, 0, true, Choice, STRING_TYPES, s!(string_type)),
     p!(17, c"string_age", c"String Age", c"String", 0, 100, 0, false, Number, NONE, s!(string_age)),
 
-    p!(20, c"pickup_type", c"Pickup Type", c"Pickups", 0, 2, 2, true, Choice, PICKUP_TYPES, s!(pickup_type)),
+    p!(20, c"pickup_type", c"Bridge Pickup Type", c"Pickups", 0, 3, 2, true, Choice, PICKUP_TYPES, s!(pickup_type)),
     p!(21, c"pickup_pos", c"Bridge Pickup", c"Pickups", 1, 50, 8, false, Percent, NONE, s!(pickup_pos)),
     p!(22, c"pickup2_pos", c"Neck Pickup", c"Pickups", 1, 50, 22, false, Percent, NONE, s!(pickup2_pos)),
     p!(23, c"pickup_mix", c"Pickup Blend", c"Pickups", 0, 100, 50, false, Number, NONE, s!(pickup_mix)),
     p!(24, c"pickup_res", c"Pickup Resonance", c"Pickups", 500, 8000, 3000, false, Hz, NONE, s!(pickup_res)),
     p!(25, c"pickup_q", c"Resonance Peak", c"Pickups", 0, 100, 35, false, Number, NONE, s!(pickup_q)),
+    p!(26, c"pickup2_type", c"Neck Pickup Type", c"Pickups", 0, 4, 0, true, Choice, PICKUP2_TYPES, s!(pickup2_type)),
+    p!(27, c"pickup_height", c"Pickup Height", c"Pickups", 0, 100, 40, false, Number, NONE, s!(pickup_height)),
 
     p!(30, c"mute", c"Palm Mute", c"Muting", 0, 100, 0, false, Number, NONE, s!(mute)),
     p!(31, c"mute_src", c"Mute Source", c"Muting", -1, 128, -1, true, Source, NONE, i!(mute_src)),
@@ -232,6 +236,7 @@ pub static PARAMS: &[ParamInfo] = &[
     p!(120, c"squeak", c"Fret Squeak", c"Noises", 0, 100, 35, false, Number, NONE, i!(squeak)),
     p!(121, c"finger_noise", c"Finger Noise", c"Noises", 0, 100, 35, false, Number, NONE, i!(finger_noise)),
     p!(122, c"sympathetic", c"Sympathetic", c"Noises", 0, 100, 20, false, Number, NONE, i!(sympathetic)),
+    p!(123, c"humanize", c"Humanize", c"Instrument", 0, 100, 30, false, Number, NONE, i!(humanize)),
     p!(92, c"midi_order", c"Channel Order", c"MIDI", 0, 1, 1, true, Choice, MIDI_ORDERS, i!(midi_order)),
 ];
 

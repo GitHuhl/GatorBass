@@ -179,6 +179,12 @@ pub unsafe extern "C" fn gb_inst_note_on(inst: *mut Instrument, note: c_int, vel
 #[no_mangle]
 pub unsafe extern "C" fn gb_inst_note_off(inst: *mut Instrument, note: c_int) { (*inst).note_off(note); }
 #[no_mangle]
+pub unsafe extern "C" fn gb_inst_note_off_vel(inst: *mut Instrument, note: c_int, release_vel: c_int) { (*inst).note_off_vel(note, release_vel); }
+#[no_mangle]
+pub unsafe extern "C" fn gb_inst_note_off_ch_vel(inst: *mut Instrument, ch: c_int, note: c_int, release_vel: c_int) { (*inst).note_off_ch_vel(ch, note, release_vel); }
+#[no_mangle]
+pub unsafe extern "C" fn gb_string_set_bend(s: *mut GbString, semis: f32) { (*s).set_bend(semis); }
+#[no_mangle]
 pub unsafe extern "C" fn gb_inst_cc(inst: *mut Instrument, cc: c_int, v: f32) { (*inst).cc(cc, v); }
 #[no_mangle]
 pub unsafe extern "C" fn gb_inst_pitch_bend(inst: *mut Instrument, b: f32) { (*inst).pitch_bend(b); }

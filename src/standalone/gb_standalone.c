@@ -84,7 +84,7 @@ static void *midi_thread(void *arg) {
         switch (ev->type) {
             // The channel travels in the status byte (Channel per String mode needs it).
             case SND_SEQ_EVENT_NOTEON:  midi_push((MidiMsg){ (unsigned char)(0x90 | (ev->data.note.channel & 15)), ev->data.note.note, ev->data.note.velocity }); break;
-            case SND_SEQ_EVENT_NOTEOFF: midi_push((MidiMsg){ (unsigned char)(0x80 | (ev->data.note.channel & 15)), ev->data.note.note, 0 }); break;
+            case SND_SEQ_EVENT_NOTEOFF: midi_push((MidiMsg){ (unsigned char)(0x80 | (ev->data.note.channel & 15)), ev->data.note.note, ev->data.note.velocity }); break;
             case SND_SEQ_EVENT_CONTROLLER: midi_push((MidiMsg){ (unsigned char)(0xB0 | (ev->data.control.channel & 15)), (unsigned char)ev->data.control.param, (unsigned char)ev->data.control.value }); break;
             case SND_SEQ_EVENT_PITCHBEND: { int v = ev->data.control.value + 8192; midi_push((MidiMsg){ (unsigned char)(0xE0 | (ev->data.control.channel & 15)), (unsigned char)(v & 0x7F), (unsigned char)((v >> 7) & 0x7F) }); break; }
             case SND_SEQ_EVENT_CHANPRESS: midi_push((MidiMsg){ (unsigned char)(0xD0 | (ev->data.control.channel & 15)), (unsigned char)ev->data.control.value, 0 }); break;
