@@ -128,7 +128,7 @@ impl ParamInfo {
 const STATE_HEADER: &str = "GatorBass 1";
 
 const EXCITERS: &[&CStr] = &[c"Pluck", c"Pick", c"Hammer", c"Noise", c"Bow", c"Slap", c"Pop"];
-const PICKUP_TYPES: &[&CStr] = &[c"Displacement", c"Magnetic"];
+const PICKUP_TYPES: &[&CStr] = &[c"Displacement", c"Single Coil", c"Humbucker"];
 const STRING_TYPES: &[&CStr] = &[c"Roundwound", c"Halfwound", c"Flatwound", c"Nylon"];
 const STRING_SETS: &[&CStr] = &[c"Bass 4 (EADG)", c"Bass 5 (BEADG)", c"Bass 6 (BEADGC)", c"Guitar (EADGBE)"];
 const STRING_PICKS: &[&CStr] = &[c"Auto", c"1", c"2", c"3", c"4", c"5", c"6"];
@@ -170,7 +170,7 @@ pub static PARAMS: &[ParamInfo] = &[
     p!(16, c"string_type", c"String Type", c"String", 0, 3, 0, true, Choice, STRING_TYPES, s!(string_type)),
     p!(17, c"string_age", c"String Age", c"String", 0, 100, 0, false, Number, NONE, s!(string_age)),
 
-    p!(20, c"pickup_type", c"Pickup Type", c"Pickups", 0, 1, 1, true, Choice, PICKUP_TYPES, s!(pickup_type)),
+    p!(20, c"pickup_type", c"Pickup Type", c"Pickups", 0, 2, 2, true, Choice, PICKUP_TYPES, s!(pickup_type)),
     p!(21, c"pickup_pos", c"Bridge Pickup", c"Pickups", 1, 50, 8, false, Percent, NONE, s!(pickup_pos)),
     p!(22, c"pickup2_pos", c"Neck Pickup", c"Pickups", 1, 50, 22, false, Percent, NONE, s!(pickup2_pos)),
     p!(23, c"pickup_mix", c"Pickup Blend", c"Pickups", 0, 100, 50, false, Number, NONE, s!(pickup_mix)),

@@ -35,7 +35,7 @@ typedef struct {
     float pickup_pos;     // 1-50: % from the bridge where pickup 1 sits
     float pickup2_pos;    // 1-50: pickup 2
     float pickup_mix;     // 0-100: 0 = pickup 1 only, 100 = pickup 2 only
-    float pickup_type;    // 0 = displacement (ideal point sensor), 1 = magnetic (velocity, coil resonance)
+    float pickup_type;    // 0 = displacement (ideal point sensor), 1 = single coil (velocity, coil resonance), 2 = humbucker (two coils in series)
     float pickup_res;     // 500-8000 Hz: magnetic pickup coil/cable resonance
     float pickup_q;       // 0-100: that resonance's height
     float decay;          // 0.05-30 s: time to fall 60 dB at middle C

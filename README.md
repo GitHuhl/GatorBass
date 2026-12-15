@@ -58,7 +58,7 @@ standalone and saved state. Groups:
   Velocity > Brightness, Attack Noise, Plucking Position, Bow Pressure/Speed.
 - **String** -- Decay, Damping, Decay Key Track, Release (the damper at note-off), Stiffness,
   Tension, String Type (Roundwound, Halfwound, Flatwound, Nylon), String Age.
-- **Pickups** -- Type (Magnetic or Displacement), Bridge and Neck positions, Blend, Resonance and
+- **Pickups** -- Type (Humbucker, the default; Single Coil; or Displacement, an ideal point sensor), Bridge and Neck positions, Blend, Resonance and
   its Peak.
 - **Muting** -- Palm Mute, and Mute Source (Mod Wheel, Breath, Foot, Expression, any CC, or
   Aftertouch) which adds to it live, click-free.
