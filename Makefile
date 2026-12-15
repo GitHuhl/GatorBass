@@ -2,6 +2,7 @@
 #   make              -> ./gatorbass (standalone) and ./gatorbass.clap (CLAP plugin)
 #   make test         -> run tests/run_tests.sh (pass/fail checks + golden fingerprints)
 #   make test-golden  -> the same, rewriting tests/golden.txt (after an intended sound change)
+#   make bench        -> DSP performance: how far ahead of real time it renders
 CC ?= cc
 CFLAGS ?= -O2 -Wall -Wextra -std=gnu11
 CPPFLAGS += -Isrc -Ithird_party/clap/include
@@ -23,7 +24,7 @@ DSP_SRC := $(DSP_DIR)/Cargo.toml $(wildcard $(DSP_DIR)/src/*.rs)
 CORE_HDR := $(wildcard src/engine/*.h src/instrument/*.h)
 DSP_LIBS := $(DSP_LIB) -lpthread -ldl -lm
 
-.PHONY: all test test-golden test-rust clean
+.PHONY: all test test-golden test-rust bench clean
 all: gatorbass gatorbass.clap
 
 $(DSP_LIB): $(DSP_SRC)
@@ -49,6 +50,9 @@ $(BUILD)/test_clap: tests/test_clap.c tests/test_common.h
 
 test: all $(TESTS) test-rust
 	bash tests/run_tests.sh $(BUILD) ./gatorbass ./gatorbass.clap
+# Performance gauge: x real time, share of one core, worst block against its deadline.
+bench:
+	$(CARGO) run --release --example bench --manifest-path $(DSP_DIR)/Cargo.toml
 test-rust:
 	$(CARGO) test --release --manifest-path $(DSP_DIR)/Cargo.toml
 test-golden: all $(TESTS)
