@@ -63,6 +63,7 @@ typedef struct {
     float squeak;         // 0-100: fret squeak (slides, position shifts on wound strings)
     float finger_noise;   // 0-100: fretting finger lifting off, strings being stopped
     float sympathetic;    // 0-100: open strings ringing along with the notes played
+    float humanize;       // 0-100: each note's pluck varies a little (position, force, tone)
 } GbParams;
 
 typedef enum {

@@ -22,10 +22,17 @@ pub const EXC_POP: i32 = 6;
 pub const EXC_COUNT: i32 = 7;
 
 /// Pickup types: an ideal point sensor of displacement, a magnetic single coil, a humbucker
-/// (two magnetic coils side by side, in series).
+/// (two magnetic coils side by side, in series), a split coil (two half-width coils side by side
+/// across the strings, offset along them: each string passes over one half).
 pub const PICKUP_DISPLACEMENT: i32 = 0;
 pub const PICKUP_SINGLE: i32 = 1;
 pub const PICKUP_HUMBUCKER: i32 = 2;
+pub const PICKUP_SPLIT: i32 = 3;
+pub const PICKUP_COUNT: i32 = 4;
+
+/// Split coil: how far each half sits from the pickup's middle, as a fraction of the open
+/// string's length: the low strings' half toward the neck, the high strings' toward the bridge.
+const SPLIT_OFFSET: f32 = 0.012;
 
 /// Humbucker: distance between its two coils' pole rows (~19 mm on a 34" scale), as a fraction
 /// of the open string's length.
@@ -89,9 +96,11 @@ pub struct StringParams {
     pub string_type: f32,    // STRTYPE_*
     pub string_age: f32,     // 0-100
     pub legato_amt: f32,     // 0-100
+    pub pickup2_type: f32,   // the neck pickup's PICKUP_* + 1, or 0 = the same as the bridge pickup
+    pub pickup_height: f32,  // 0-100: magnetic pickups' closeness to the string (output, growl)
 }
 
-const NPARAMS: usize = 32;
+const NPARAMS: usize = 34;
 
 impl StringParams {
     pub const ZERO: StringParams = StringParams {
@@ -101,6 +110,7 @@ impl StringParams {
         decay_keytrack: 0.0, release: 0.0, stiffness: 0.0, nonlinear: 0.0, harmonic_node: 0.0,
         harmonic_amt: 0.0, buzz: 0.0, pol_detune: 0.0, pol_coupling: 0.0, pol_width: 0.0, body: 0.0,
         body_size: 0.0, mute: 0.0, string_type: 0.0, string_age: 0.0, legato_amt: 0.0,
+        pickup2_type: 0.0, pickup_height: 0.0,
     };
 
     fn as_array(&self) -> [f32; NPARAMS] {
@@ -111,6 +121,7 @@ impl StringParams {
             self.decay_keytrack, self.release, self.stiffness, self.nonlinear, self.harmonic_node,
             self.harmonic_amt, self.buzz, self.pol_detune, self.pol_coupling, self.pol_width, self.body,
             self.body_size, self.mute, self.string_type, self.string_age, self.legato_amt,
+            self.pickup2_type, self.pickup_height,
         ]
     }
 
@@ -138,6 +149,7 @@ impl Default for StringParams {
         sp.mute = 0.0;
         sp.string_type = STRTYPE_ROUND as f32; sp.string_age = 0.0;
         sp.legato_amt = 50.0;
+        sp.pickup2_type = 0.0; sp.pickup_height = 40.0;
         sp
     }
 }
@@ -202,15 +214,16 @@ impl Pol {
         let ap = 0.02f32;
         0.25 * self.disp(w, half, x - ap) + 0.5 * self.disp(w, half, x) + 0.25 * self.disp(w, half, x + ap)
     }
-    /// What a magnetic pickup sees at x: one coil, or (`hb` > 0) a humbucker's two coils at
-    /// x -/+ hb, summed. Partials whose wavelength along the string puts the coils in opposite
-    /// phase cancel: the humbucker's darker, rounder voice.
+    /// What a magnetic pickup of `kind` at x sees (before its field's nonlinearity). A humbucker
+    /// sums its two coils at x -/+ `d` (half the spacing): partials whose wavelength along the
+    /// string puts the coils in opposite phase cancel -- its darker, rounder voice. A split coil's
+    /// half under this string sits at x + `d` (signed). Both are wound hotter than a single coil.
     #[inline]
-    fn coils(&self, w: i32, half: f32, x: f32, hb: f32) -> f32 {
-        if hb > 0.0 {
-            0.5 * HB_LEVEL * (self.aperture(w, half, fmaxf(x - hb, 0.005)) + self.aperture(w, half, x + hb))
-        } else {
-            self.aperture(w, half, x)
+    fn coils(&self, w: i32, half: f32, x: f32, kind: i32, d: f32) -> f32 {
+        match kind {
+            PICKUP_HUMBUCKER => 0.5 * HB_LEVEL * (self.aperture(w, half, fmaxf(x - d, 0.005)) + self.aperture(w, half, x + d)),
+            PICKUP_SPLIT => HB_LEVEL * self.aperture(w, half, clampf(x + d, 0.005, 0.5)),
+            _ => self.aperture(w, half, x),
         }
     }
     #[inline]
@@ -312,15 +325,11 @@ struct State {
     len_frac: f32,
     gauge: f32,
     pk_prev: [[f32; 2]; 2],
-    pk_b0: f32,
-    pk_b1: f32,
-    pk_b2: f32,
-    pk_a1: f32,
-    pk_a2: f32,
-    pk_x1: [f32; 2],
-    pk_x2: [f32; 2],
-    pk_y1: [f32; 2],
-    pk_y2: [f32; 2],
+    pk_on: [bool; 2],        // pickup k is magnetic (its resonance filter runs)
+    pk_c: [[f32; 5]; 2],     // pickup k's resonance: b0 b1 b2 a1 a2
+    pk_z: [[[f32; 4]; 2]; 2], // [pickup][mono, side][x1 x2 y1 y2]
+    bend: f32,               // semitones the string is bent up (pitch bend, vibrato): its tension
+    cache_bend: f32,
     silence: f32,
 }
 
@@ -336,8 +345,8 @@ impl State {
         body_x2: [0.0; BODY_MODES], body_y1: [0.0; BODY_MODES], body_y2: [0.0; BODY_MODES],
         dc_x1: 0.0, dc_y1: 0.0, dc_x1b: 0.0, dc_y1b: 0.0, mute_cur: 0.0, tap_t: 0, tap_len: 0,
         tap_amp: 0.0, snap_env: 0.0, snap_decay: 0.0, choked: false, len_frac: 0.0, gauge: 0.0,
-        pk_prev: [[0.0; 2]; 2], pk_b0: 0.0, pk_b1: 0.0, pk_b2: 0.0, pk_a1: 0.0, pk_a2: 0.0,
-        pk_x1: [0.0; 2], pk_x2: [0.0; 2], pk_y1: [0.0; 2], pk_y2: [0.0; 2], silence: 0.0,
+        pk_prev: [[0.0; 2]; 2], pk_on: [false; 2], pk_c: [[0.0; 5]; 2],
+        pk_z: [[[0.0; 4]; 2]; 2], bend: 0.0, cache_bend: 0.0, silence: 0.0,
     };
 }
 
@@ -411,11 +420,46 @@ impl GbString {
         clampf(pct / 100.0 / fmaxf(self.s.len_frac, 0.25), 0.01, 0.5)
     }
 
-    /// Half the humbucker's coil spacing along the vibrating length (0: not a humbucker). Like
-    /// the pickups themselves, the coils stay put on the instrument as the note is fretted.
+    /// Pickup k's type (PICKUP_*): 0 the bridge pickup, 1 the neck pickup.
     #[inline]
-    fn hb_half(&self, sp: &StringParams) -> f32 {
-        if sp.pickup_type >= 1.5 { 0.5 * HB_SPACING / fmaxf(self.s.len_frac, 0.25) } else { 0.0 }
+    fn pickup_kind(sp: &StringParams, k: usize) -> i32 {
+        let t = if k == 1 && sp.pickup2_type >= 0.5 { sp.pickup2_type - 1.0 } else { sp.pickup_type };
+        let t = (t + 0.5) as i32;
+        if (0..PICKUP_COUNT).contains(&t) { t } else { PICKUP_SINGLE }
+    }
+
+    /// Where pickup k's coils sit around its position (see Pol::coils), along the vibrating
+    /// length: they stay put on the instrument as the note is fretted.
+    #[inline]
+    fn coil_offset(&self, kind: i32) -> f32 {
+        let lf = fmaxf(self.s.len_frac, 0.25);
+        match kind {
+            PICKUP_HUMBUCKER => 0.5 * HB_SPACING / lf,
+            // Thick (low) strings pass over the half nearer the neck.
+            PICKUP_SPLIT => if self.s.gauge >= 0.5 { SPLIT_OFFSET / lf } else { -SPLIT_OFFSET / lf },
+            _ => 0.0,
+        }
+    }
+
+    /// The pickups' magnetic field: a string swinging toward the pole pieces disturbs more flux
+    /// than one swinging away, so a close pickup adds even harmonics on hard notes -- the growl.
+    #[inline]
+    fn field(sp: &StringParams, y: f32) -> f32 {
+        let h = clamp01(sp.pickup_height / 100.0);
+        let a = 0.9 * h * h; // gentle at the default height, a growl only when close
+        let u = clampf(a * y, -0.6, 0.6);
+        y / (1.0 - u)
+    }
+
+    /// What pickup k reads from polarization p (magnetic pickups: before differencing).
+    #[inline]
+    fn pickup_read(&self, sp: &StringParams, k: usize, p: usize, x: f32) -> f32 {
+        let kind = Self::pickup_kind(sp, k);
+        let (w, half) = (self.s.w, self.s.half_len);
+        if kind == PICKUP_DISPLACEMENT { return self.s.pol[p].disp(w, half, x); }
+        let y = self.s.pol[p].coils(w, half, x, kind, self.coil_offset(kind));
+        // The field's pull is across the pole pieces: the first polarization, toward them.
+        if p == 0 { Self::field(sp, y) } else { y }
     }
 
     fn update_coeffs(&mut self, sp: &StringParams, hz: f32) {
@@ -424,10 +468,10 @@ impl GbString {
         s.tension_mult = 1.0 + fminf(0.025, (sp.nonlinear / 100.0) * 0.4 * s.energy);
         f *= s.tension_mult;
         if s.cache_valid && (f / s.cache_f - 1.0).abs() < 0.0002 && (s.rel_mix - s.cache_rel).abs() < 0.002
-            && s.cache_sp.same_bits(sp) {
+            && (s.bend - s.cache_bend).abs() < 0.05 && s.cache_sp.same_bits(sp) {
             return;
         }
-        s.cache_valid = true; s.cache_f = f; s.cache_rel = s.rel_mix; s.cache_sp = *sp;
+        s.cache_valid = true; s.cache_f = f; s.cache_rel = s.rel_mix; s.cache_sp = *sp; s.cache_bend = s.bend;
 
         const TYPE_DECAY: [f32; 4] = [1.0, 0.85, 0.7, 0.6];
         const TYPE_DAMP: [f32; 4] = [0.0, 0.3, 0.6, 0.5];
@@ -437,7 +481,10 @@ impl GbString {
         let stype = stype as usize;
         let age = clamp01(sp.string_age / 100.0);
         let t60 = clampf(sp.decay, 0.05, 30.0) * (261.63f32 / f).powf(clamp01(sp.decay_keytrack / 100.0))
-            * TYPE_DECAY[stype] * (1.0 - 0.5 * age);
+            * TYPE_DECAY[stype] * (1.0 - 0.5 * age)
+            // A bend is a fingertip dragging the string across the fret: its friction shortens the
+            // sustain (up to a quarter at a whole step and beyond).
+            * (1.0 - 0.25 * clamp01(s.bend / 2.0));
         let mut tr = clampf(sp.release, 0.01, 10.0);
         if tr > t60 { tr = t60; }
         let td = t60;
@@ -453,6 +500,9 @@ impl GbString {
         let mut c = 0.0f32;
         if stiff > 0.005 {
             let mut b = 0.01 * stiff.powf(2.0) * TYPE_STIFF[stype];
+            // Bent, the string is under more tension (it goes with pitch squared) against the
+            // same bending stiffness: B falls as 1/tension, so a bent note is less inharmonic.
+            if s.bend > 0.0 { b *= (-s.bend / 6.0).exp2(); }
             if s.gauge >= 0.0 {
                 let th = 0.35 + s.gauge;
                 b *= fminf(8.0, 1.2 * th * th / (s.len_frac * s.len_frac));
@@ -523,15 +573,21 @@ impl GbString {
             s.body_b0[m] = 0.5 * (1.0 - r * r);
         }
 
-        let pw = 2.0 * PI * clampf(sp.pickup_res, 500.0, 8000.0) / s.sr;
-        let mut pq = 0.5 + clamp01(sp.pickup_q / 100.0) * 5.5;
-        // A humbucker's two coils in series: more inductance, so the peak sits lower and softer.
-        let pw = if sp.pickup_type >= 1.5 { pq *= 0.75; pw * 0.6 } else { pw };
-        let alpha = pw.sin() / (2.0 * pq);
-        let cw = pw.cos();
-        let a0 = 1.0 + alpha;
-        s.pk_b0 = 0.5 * (1.0 - cw) / a0; s.pk_b1 = (1.0 - cw) / a0; s.pk_b2 = s.pk_b0;
-        s.pk_a1 = -2.0 * cw / a0; s.pk_a2 = (1.0 - alpha) / a0;
+        // A pickup close to the strings has a stronger field: more output (1 at the default 40).
+        let height_gain = 0.7 + 0.75 * clamp01(sp.pickup_height / 100.0);
+        for k in 0..2 {
+            let kind = Self::pickup_kind(sp, k);
+            let mut pw = 2.0 * PI * clampf(sp.pickup_res, 500.0, 8000.0) / s.sr;
+            let mut pq = 0.5 + clamp01(sp.pickup_q / 100.0) * 5.5;
+            // Two coils in series (humbucker, split coil): more inductance, so the peak sits lower and softer.
+            if kind == PICKUP_HUMBUCKER || kind == PICKUP_SPLIT { pq *= 0.75; pw *= 0.6; }
+            let alpha = pw.sin() / (2.0 * pq);
+            let cw = pw.cos();
+            let a0 = 1.0 + alpha;
+            let g = if kind == PICKUP_DISPLACEMENT { 1.0 } else { height_gain };
+            s.pk_on[k] = kind != PICKUP_DISPLACEMENT;
+            s.pk_c[k] = [g * 0.5 * (1.0 - cw) / a0, g * (1.0 - cw) / a0, g * 0.5 * (1.0 - cw) / a0, -2.0 * cw / a0, (1.0 - alpha) / a0];
+        }
     }
 
     /// Triangular displacement peaking at x0, rounded by a forward-backward one-pole.
@@ -644,10 +700,7 @@ impl GbString {
     /// A velocity pickup must not hear a shape written straight into the loop as one huge spike.
     fn pickup_resync(&mut self, sp: &StringParams) {
         let xps = [self.string_pos(sp.pickup_pos), self.string_pos(sp.pickup2_pos)];
-        let hb = self.hb_half(sp);
-        let s = &mut self.s;
-        let w = s.w;
-        for k in 0..2 { for p in 0..2 { s.pk_prev[k][p] = s.pol[p].coils(w, s.half_len, xps[k], hb); } }
+        for k in 0..2 { for p in 0..2 { self.s.pk_prev[k][p] = self.pickup_read(sp, k, p, xps[k]); } }
     }
 
     fn legato_event(&mut self, sp: &StringParams, event: i32, velocity: i32) {
@@ -721,8 +774,58 @@ impl GbString {
     }
 
     /// Another note took this string: it is stopped quickly (a fretting finger).
+    /// How far the string is bent up by the fretting hand (semitones; pitch bend, vibrato), for
+    /// its physics: more tension (less inharmonic) and finger friction (shorter sustain). The pitch
+    /// itself is `hz` in process(). Downward bends are not something a finger can do: no effect.
+    pub fn set_bend(&mut self, semis: f32) {
+        self.s.bend = if semis > 0.0 { semis } else { 0.0 };
+    }
+
     pub fn choke(&mut self) {
         if !self.is_silent() { self.s.choked = true; }
+    }
+
+    /// The two pickups, blended: (mono, side). Displacement: the string's displacement at one
+    /// point. Magnetic: what a coil hears -- the string's velocity (rate of change of the flux
+    /// it disturbs), averaged over the pole pieces, normalized at the fundamental so levels
+    /// match across the keyboard, then the coil/cable resonance. Each pickup has its own type;
+    /// their positions' comb filters interact the way a real neck+bridge pair does.
+    fn pickups(&mut self, sp: &StringParams, xps: [f32; 2], npol: usize) -> (f32, f32) {
+        let mix = clamp01(sp.pickup_mix / 100.0);
+        let vnorm = self.s.sr / (2.0 * PI * fmaxf(self.s.f0, 20.0));
+        let width = clamp01(sp.pol_width / 100.0);
+        let (mut mono, mut side) = (0.0f32, 0.0f32);
+        for k in 0..2 {
+            let wk = if k != 0 { mix } else { 1.0 - mix };
+            if wk <= 0.0 { continue; }
+            let magnetic = self.s.pk_on[k];
+            let mut y = [0.0f32; 2];
+            for p in 0..npol {
+                let r = self.pickup_read(sp, k, p, xps[k]);
+                y[p] = if magnetic {
+                    let v = 0.38 * (r - self.s.pk_prev[k][p]) * vnorm;
+                    self.s.pk_prev[k][p] = r;
+                    v
+                } else { r };
+            }
+            let pol2 = self.s.pol2_on;
+            let mut ms = [
+                if pol2 { (y[0] + POL2_SHARE * y[1]) / (1.0 + POL2_SHARE) } else { y[0] },
+                if pol2 { width * 0.5 * (y[0] - y[1]) } else { 0.0 },
+            ];
+            if magnetic {
+                let c = self.s.pk_c[k];
+                for (ch, v) in ms.iter_mut().enumerate() {
+                    let z = &mut self.s.pk_z[k][ch];
+                    let out = c[0] * *v + c[1] * z[0] + c[2] * z[1] - c[3] * z[2] - c[4] * z[3];
+                    z[1] = z[0]; z[0] = *v; z[3] = z[2]; z[2] = out;
+                    *v = out;
+                }
+            }
+            mono += wk * ms[0];
+            side += wk * ms[1];
+        }
+        (mono, side)
     }
 
     /// One output sample at the current pitch `hz`. `released`: the note is off (the damper).
@@ -763,7 +866,6 @@ impl GbString {
         }
         let x0 = self.string_pos(sp.pluck_pos);
         let xps = [self.string_pos(sp.pickup_pos), self.string_pos(sp.pickup2_pos)];
-        let hb = self.hb_half(sp);
         let s = &mut self.s;
         let w = s.w;
         let half = s.half_len;
@@ -840,30 +942,10 @@ impl GbString {
         }
 
         // 4. Pickups, body, output.
-        let magnetic = sp.pickup_type >= 0.5;
-        let mix = clamp01(sp.pickup_mix / 100.0);
-        let mut pk = [0.0f32; 2];
-        let vnorm = s.sr / (2.0 * PI * fmaxf(s.f0, 20.0));
-        for k in 0..2 {
-            let wk = if k != 0 { mix } else { 1.0 - mix };
-            if wk <= 0.0 { continue; }
-            for p in 0..npol {
-                let y = if magnetic {
-                    let y = s.pol[p].coils(w, half, xps[k], hb);
-                    let v = 0.38 * (y - s.pk_prev[k][p]) * vnorm;
-                    s.pk_prev[k][p] = y;
-                    v
-                } else {
-                    s.pol[p].disp(w, half, xps[k])
-                };
-                pk[p] += wk * y;
-            }
-        }
-        let (p0, p1) = (pk[0], pk[1]);
         let e0 = s.pol[0].disp(w, half, xps[0]);
         s.energy += 0.0005 * s.k48 * (4.0 * e0 * e0 - s.energy);
-
-        let mut mono = if s.pol2_on { (p0 + POL2_SHARE * p1) / (1.0 + POL2_SHARE) } else { p0 };
+        let (mut mono, side) = self.pickups(sp, xps, npol);
+        let s = &mut self.s;
         let body = clamp01(sp.body / 100.0);
         if body > 0.0 {
             let mut bsum = 0.0f32;
@@ -874,16 +956,6 @@ impl GbString {
                 bsum += BODY_GAIN[m] * y;
             }
             mono += body * BODY_GAIN_ALL * bsum;
-        }
-        let mut side = if s.pol2_on { clamp01(sp.pol_width / 100.0) * 0.5 * (p0 - p1) } else { 0.0 };
-        if magnetic {
-            let inp = [mono, side];
-            let mut out = [0.0f32; 2];
-            for c in 0..2 {
-                out[c] = s.pk_b0 * inp[c] + s.pk_b1 * s.pk_x1[c] + s.pk_b2 * s.pk_x2[c] - s.pk_a1 * s.pk_y1[c] - s.pk_a2 * s.pk_y2[c];
-                s.pk_x2[c] = s.pk_x1[c]; s.pk_x1[c] = inp[c]; s.pk_y2[c] = s.pk_y1[c]; s.pk_y1[c] = out[c];
-            }
-            mono = out[0]; side = out[1];
         }
 
         let dc = 1.0 - 0.005 * s.k48;

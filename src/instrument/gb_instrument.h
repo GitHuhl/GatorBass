@@ -36,6 +36,9 @@ void gb_inst_note_off_ch(GbInstrument *inst, int channel, int note);
 // Omni shorthands (channel -1).
 void gb_inst_note_on(GbInstrument *inst, int note, int velocity);
 void gb_inst_note_off(GbInstrument *inst, int note);
+// Note offs with release velocity (0-127; 0 = not sent, the same as 64): a fast release damps faster.
+void gb_inst_note_off_vel(GbInstrument *inst, int note, int release_vel);
+void gb_inst_note_off_ch_vel(GbInstrument *inst, int channel, int note, int release_vel);
 void gb_inst_cc(GbInstrument *inst, int cc, float value01);   // 64 = sustain pedal; 120/123 = all sound/notes off
 void gb_inst_pitch_bend(GbInstrument *inst, float bend);       // -1..1
 void gb_inst_pressure(GbInstrument *inst, float value01);

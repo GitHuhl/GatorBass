@@ -58,8 +58,10 @@ standalone and saved state. Groups:
   Velocity > Brightness, Attack Noise, Plucking Position, Bow Pressure/Speed.
 - **String** -- Decay, Damping, Decay Key Track, Release (the damper at note-off), Stiffness,
   Tension, String Type (Roundwound, Halfwound, Flatwound, Nylon), String Age.
-- **Pickups** -- Type (Humbucker, the default; Single Coil; or Displacement, an ideal point sensor), Bridge and Neck positions, Blend, Resonance and
-  its Peak.
+- **Pickups** -- Bridge and Neck Pickup Type (Humbucker, the default; Single Coil; Split Coil,
+  whose half under a low string sits nearer the neck; or Displacement, an ideal point sensor; the
+  neck pickup can follow the bridge's), Bridge and Neck positions, Blend, Resonance and its Peak,
+  Pickup Height (closer: louder, and hard notes growl as the magnet's field turns nonlinear).
 - **Muting** -- Palm Mute, and Mute Source (Mod Wheel, Breath, Foot, Expression, any CC, or
   Aftertouch) which adds to it live, click-free.
 - **Touch** -- Harmonic (touch the string at 1/2..1/9: flageolets), Harmonic Touch, Fret Buzz.
@@ -67,7 +69,12 @@ standalone and saved state. Groups:
   and Body Size (an acoustic body; off for an electric).
 - **Instrument** -- String Set (Bass 4 EADG, Bass 5 BEADG, Bass 6 BEADGC, Guitar EADGBE), String
   (Auto = lowest fret on a free string, or force 1-6), Play Mode (Poly: every string rings; Mono: one
-  line), Legato (Hammer-on, Slide, Re-pluck), Hammer-on Tap, Slide Time, Bend Range, Tune, Volume.
+  line), Legato (Hammer-on, Slide, Re-pluck), Hammer-on Tap, Slide Time, Bend Range, Tune, Volume,
+  Humanize (no two plucks quite alike: position, force and tone vary a little per note).
+
+Beyond the parameters: a bend (pitch bend, vibrato) raises the string's tension as a fretting
+finger would, so a bent note is slightly less inharmonic and dies sooner; and release velocity
+shapes the note-off (a fast release damps faster and lifts off louder; 0 and 64 change nothing).
 
 - **Tuning** -- Standard, Drop (lowest string down a whole step), Half Down, Whole Down, or
   Custom (String 1-6: each string's open note). A retuned string behaves like the heavier or
