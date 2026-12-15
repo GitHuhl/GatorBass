@@ -468,6 +468,7 @@ impl Instrument {
     /// A controller, value 0..1. 64 = sustain pedal; 120/123 = all sound/notes off.
     pub fn cc(&mut self, cc: i32, v: f32) {
         if !(0..=127).contains(&cc) { return; }
+        if !v.is_finite() { return; }
         self.cc[cc as usize] = v;
         if cc == 64 {
             let down = v >= 0.5;
@@ -481,8 +482,8 @@ impl Instrument {
         }
     }
 
-    pub fn pitch_bend(&mut self, bend: f32) { self.bend = bend.clamp(-1.0, 1.0); }
-    pub fn set_pressure(&mut self, v: f32) { self.pressure = v; }
+    pub fn pitch_bend(&mut self, bend: f32) { if bend.is_finite() { self.bend = bend.clamp(-1.0, 1.0); } }
+    pub fn set_pressure(&mut self, v: f32) { if v.is_finite() { self.pressure = v; } }
     /// The articulation a keyswitch latched (ART_*).
     pub fn articulation(&self) -> i32 { self.artic }
 
