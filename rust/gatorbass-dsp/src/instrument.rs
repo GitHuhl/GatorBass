@@ -85,6 +85,7 @@ pub struct Instrument {
     sym_line: [[f32; SYM_LEN]; MAX_STRINGS],
     sym_lp: [f32; MAX_STRINGS],
     sym_w: usize,
+    sym_idle: bool, // the open-string loops have rung out and were cleared: skip them
     tone_lp: [f32; 2],
     eq_c: [[f32; 5]; 3],
     eq_z: [[[f32; 2]; 2]; 3],
@@ -167,6 +168,7 @@ impl Instrument {
         for l in self.sym_line.iter_mut() { l.fill(0.0); }
         self.sym_lp = [0.0; MAX_STRINGS];
         self.sym_w = 0;
+        self.sym_idle = true;
     }
 
     fn set_of(&self) -> usize {
@@ -507,6 +509,7 @@ impl Instrument {
         }
         let in_k = 0.02 * amt;
         let out_k = 0.6 * amt * self.gain;
+        let mut peak = 0.0f32;
         for k in 0..drive.len() {
             let mut y = 0.0f32;
             let w = self.sym_w;
@@ -521,11 +524,19 @@ impl Instrument {
                 self.sym_lp[i] = 0.5 * (dv + self.sym_lp[i]);
                 let lp = self.sym_lp[i];
                 l[w] = fb[i] * lp + in_k * drive[k];
+                peak = peak.max(l[w].abs());
                 y += fb[i] * lp;
             }
             self.sym_w = (w + 1) & (SYM_LEN - 1);
             out_l[k] += y * out_k;
             out_r[k] += y * out_k;
+        }
+        // Rung out with nothing driving it (the caller checks): far below the 24-bit floor, so
+        // clear the loops and stop running them until a string sounds again.
+        if peak < 1e-9 && on.iter().take(self.nstrings as usize).all(|&o| o) {
+            for l in self.sym_line.iter_mut() { l.fill(0.0); }
+            self.sym_lp = [0.0; MAX_STRINGS];
+            self.sym_idle = true;
         }
     }
 
@@ -537,7 +548,7 @@ impl Instrument {
             for (c, ch) in [&mut *out_l, &mut *out_r].into_iter().enumerate() {
                 let mut z = self.tone_lp[c];
                 for v in ch.iter_mut() { z += k * (*v - z); *v = z; }
-                self.tone_lp[c] = z;
+                self.tone_lp[c] = if z.abs() < 1e-20 { 0.0 } else { z };
             }
         }
         if self.p.preamp < 0.5 { return; }
@@ -671,8 +682,14 @@ impl Instrument {
             self.noise.process(&mut tl[..n], &mut tr[..n]);
             for k in 0..n { out_l[k] += tl[k] * self.gain; out_r[k] += tr[k] * self.gain; }
         }
-        if sym_amt > 0.0 { self.sympathetic(&drive[..n], out_l, out_r, sym_amt); }
-        self.tone_stage(out_l, out_r);
+        let sounding = self.s.iter().any(|s| !s.str.is_silent());
+        if sounding { self.sym_idle = false; }
+        if sym_amt > 0.0 && !self.sym_idle { self.sympathetic(&drive[..n], out_l, out_r, sym_amt); }
+        // Silence in, filters at rest: the tone stage would only produce zeros.
+        let quiet = out_l.iter().chain(out_r.iter()).all(|&v| v == 0.0)
+            && self.tone_lp.iter().all(|&z| z == 0.0)
+            && self.eq_z.iter().flatten().flatten().all(|&z| z == 0.0);
+        if !quiet { self.tone_stage(out_l, out_r); }
         self.vib_amt_smooth += (k_last_vib_amt - self.vib_amt_smooth) * (1.0 - (1.0 - amt_k).powf(n as f32));
         self.gain += (target_gain - self.gain) * (1.0 - (1.0 - gain_k).powf(n as f32));
     }
