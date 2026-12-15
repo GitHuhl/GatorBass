@@ -21,6 +21,18 @@ pub const EXC_SLAP: i32 = 5;
 pub const EXC_POP: i32 = 6;
 pub const EXC_COUNT: i32 = 7;
 
+/// Pickup types: an ideal point sensor of displacement, a magnetic single coil, a humbucker
+/// (two magnetic coils side by side, in series).
+pub const PICKUP_DISPLACEMENT: i32 = 0;
+pub const PICKUP_SINGLE: i32 = 1;
+pub const PICKUP_HUMBUCKER: i32 = 2;
+
+/// Humbucker: distance between its two coils' pole rows (~19 mm on a 34" scale), as a fraction
+/// of the open string's length.
+const HB_SPACING: f32 = 0.022;
+/// Humbucker: the two coils in series, against one single coil at the fundamental: hotter.
+const HB_LEVEL: f32 = 1.4; // about +3 dB; more and a hard slap at default Volume clips
+
 pub const STRTYPE_ROUND: i32 = 0;
 pub const STRTYPE_HALF: i32 = 1;
 pub const STRTYPE_FLAT: i32 = 2;
@@ -56,7 +68,7 @@ pub struct StringParams {
     pub pickup_pos: f32,     // 1-50
     pub pickup2_pos: f32,    // 1-50
     pub pickup_mix: f32,     // 0-100
-    pub pickup_type: f32,    // 0 displacement, 1 magnetic
+    pub pickup_type: f32,    // PICKUP_*: 0 displacement, 1 single coil, 2 humbucker
     pub pickup_res: f32,     // 500-8000 Hz
     pub pickup_q: f32,       // 0-100
     pub decay: f32,          // 0.05-30 s at middle C
@@ -116,7 +128,7 @@ impl Default for StringParams {
         sp.exc_hardness = 55.0; sp.exc_bright = 55.0; sp.exc_vel_bright = 50.0; sp.exc_noise = 8.0;
         sp.bow_pressure = 50.0; sp.bow_speed = 50.0;
         sp.pluck_pos = 14.0;
-        sp.pickup_type = 1.0; sp.pickup_pos = 8.0; sp.pickup2_pos = 22.0; sp.pickup_mix = 50.0;
+        sp.pickup_type = PICKUP_HUMBUCKER as f32; sp.pickup_pos = 8.0; sp.pickup2_pos = 22.0; sp.pickup_mix = 50.0;
         sp.pickup_res = 3000.0; sp.pickup_q = 35.0;
         sp.decay = 9.0; sp.damping = 45.0; sp.decay_keytrack = 40.0; sp.release = 0.08;
         sp.stiffness = 25.0; sp.nonlinear = 20.0;
@@ -189,6 +201,17 @@ impl Pol {
     fn aperture(&self, w: i32, half: f32, x: f32) -> f32 {
         let ap = 0.02f32;
         0.25 * self.disp(w, half, x - ap) + 0.5 * self.disp(w, half, x) + 0.25 * self.disp(w, half, x + ap)
+    }
+    /// What a magnetic pickup sees at x: one coil, or (`hb` > 0) a humbucker's two coils at
+    /// x -/+ hb, summed. Partials whose wavelength along the string puts the coils in opposite
+    /// phase cancel: the humbucker's darker, rounder voice.
+    #[inline]
+    fn coils(&self, w: i32, half: f32, x: f32, hb: f32) -> f32 {
+        if hb > 0.0 {
+            0.5 * HB_LEVEL * (self.aperture(w, half, fmaxf(x - hb, 0.005)) + self.aperture(w, half, x + hb))
+        } else {
+            self.aperture(w, half, x)
+        }
     }
     #[inline]
     fn damp_at(&mut self, w: i32, half: f32, x: f32, amt: f32) {
@@ -388,6 +411,13 @@ impl GbString {
         clampf(pct / 100.0 / fmaxf(self.s.len_frac, 0.25), 0.01, 0.5)
     }
 
+    /// Half the humbucker's coil spacing along the vibrating length (0: not a humbucker). Like
+    /// the pickups themselves, the coils stay put on the instrument as the note is fretted.
+    #[inline]
+    fn hb_half(&self, sp: &StringParams) -> f32 {
+        if sp.pickup_type >= 1.5 { 0.5 * HB_SPACING / fmaxf(self.s.len_frac, 0.25) } else { 0.0 }
+    }
+
     fn update_coeffs(&mut self, sp: &StringParams, hz: f32) {
         let s = &mut self.s;
         let mut f = clampf(hz, 16.0, 7000.0);
@@ -494,7 +524,9 @@ impl GbString {
         }
 
         let pw = 2.0 * PI * clampf(sp.pickup_res, 500.0, 8000.0) / s.sr;
-        let pq = 0.5 + clamp01(sp.pickup_q / 100.0) * 5.5;
+        let mut pq = 0.5 + clamp01(sp.pickup_q / 100.0) * 5.5;
+        // A humbucker's two coils in series: more inductance, so the peak sits lower and softer.
+        let pw = if sp.pickup_type >= 1.5 { pq *= 0.75; pw * 0.6 } else { pw };
         let alpha = pw.sin() / (2.0 * pq);
         let cw = pw.cos();
         let a0 = 1.0 + alpha;
@@ -612,9 +644,10 @@ impl GbString {
     /// A velocity pickup must not hear a shape written straight into the loop as one huge spike.
     fn pickup_resync(&mut self, sp: &StringParams) {
         let xps = [self.string_pos(sp.pickup_pos), self.string_pos(sp.pickup2_pos)];
+        let hb = self.hb_half(sp);
         let s = &mut self.s;
         let w = s.w;
-        for k in 0..2 { for p in 0..2 { s.pk_prev[k][p] = s.pol[p].aperture(w, s.half_len, xps[k]); } }
+        for k in 0..2 { for p in 0..2 { s.pk_prev[k][p] = s.pol[p].coils(w, s.half_len, xps[k], hb); } }
     }
 
     fn legato_event(&mut self, sp: &StringParams, event: i32, velocity: i32) {
@@ -730,6 +763,7 @@ impl GbString {
         }
         let x0 = self.string_pos(sp.pluck_pos);
         let xps = [self.string_pos(sp.pickup_pos), self.string_pos(sp.pickup2_pos)];
+        let hb = self.hb_half(sp);
         let s = &mut self.s;
         let w = s.w;
         let half = s.half_len;
@@ -815,7 +849,7 @@ impl GbString {
             if wk <= 0.0 { continue; }
             for p in 0..npol {
                 let y = if magnetic {
-                    let y = s.pol[p].aperture(w, half, xps[k]);
+                    let y = s.pol[p].coils(w, half, xps[k], hb);
                     let v = 0.38 * (y - s.pk_prev[k][p]) * vnorm;
                     s.pk_prev[k][p] = y;
                     v

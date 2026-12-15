@@ -220,7 +220,24 @@ int main(void) {
         gb_inst_note_on(g_inst, 15, 100);
         test_check(sound > 0.01 && gb_inst_articulation(g_inst) == GB_ART_NORMAL, "instrument/artic/keyswitches_off", "rms %.4f, articulation %d", sound, gb_inst_articulation(g_inst));
     }
-    // Tone stage: Tone 0 is darker (magnetic and displacement pickups); each preamp band moves
+    // Pickups: a humbucker (the default) is darker than a single coil at the same place -- its two
+    // coils cancel the partials they see in opposite phase -- and louder at the fundamental (two coils in series).
+    {
+        double share[2], fund[2];
+        for (int k = 0; k < 2; k++) {
+            fresh();
+            if (k == 0) gb_param_set_key(gb_inst_params(g_inst), "pickup_type", 1); // single coil; k == 1: the default
+            Ev ev[] = { {0.0, 0, 33, 110} };
+            run(ev, 1, 0.4);
+            double h = 0, lo = 0;
+            for (double f = 1000; f < 4000; f *= 1.05) h += mag_at(0.02, 0.3, f);
+            for (double f = 50; f < 300; f *= 1.05) lo += mag_at(0.02, 0.3, f);
+            share[k] = h / lo; fund[k] = mag_at(0.02, 0.3, 55.0);
+        }
+        test_check(share[1] < share[0] * 0.85 && fund[1] > fund[0] * 1.25, "instrument/pickup/humbucker",
+                   "1-4 kHz share single %.4f, humbucker %.4f; A1 level single %.4f, humbucker %.4f", share[0], share[1], fund[0], fund[1]);
+    }
+    // Tone stage: Tone 0 is darker (single-coil and displacement pickups); each preamp band moves
     // its own frequency by about its gain; the preamp off changes nothing.
     {
         double hi[2][2]; // [pickup type][tone 100/0]: share of 1-4 kHz in the first 0.3 s
@@ -236,7 +253,7 @@ int main(void) {
             hi[pt][t] = h / lo;
         }
         test_check(hi[0][1] < hi[0][0] * 0.5 && hi[1][1] < hi[1][0] * 0.5, "instrument/tone/passive",
-                   "1-4 kHz share, tone 100 -> 0: displacement %.4f -> %.4f, magnetic %.4f -> %.4f", hi[0][0], hi[0][1], hi[1][0], hi[1][1]);
+                   "1-4 kHz share, tone 100 -> 0: displacement %.4f -> %.4f, single coil %.4f -> %.4f", hi[0][0], hi[0][1], hi[1][0], hi[1][1]);
         // Each band against the flat preamp: A1 (55 Hz, under the 80 Hz bass shelf), its 9th
         // partial (495 Hz, at the 500 Hz mid), its 91st (5 kHz, in the 4 kHz treble shelf).
         double ref[3], got[3]; const char *keys[3] = { "eq_bass", "eq_mid", "eq_treble" }; double fr[3] = { 55.0, 495.0, 5005.0 };

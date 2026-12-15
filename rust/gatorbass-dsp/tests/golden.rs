@@ -1,4 +1,4 @@
-//! Bit-exact fingerprints: the same renders as the former C tests (tests/test_instrument.c),
+//! Bit-exact fingerprints: the same renders as tests/test_instrument.c, against tests/golden.txt,
 //! hashed with FNV-1a over the raw f32 bytes of the left channel.
 use gatorbass_dsp::{params::*, string::*, Instrument};
 
@@ -26,6 +26,13 @@ fn run(inst: &mut Instrument, ev: &[Ev], seconds: f64) -> (Vec<f32>, Vec<f32>) {
     (l, r)
 }
 
+/// The expected fingerprint from tests/golden.txt (shared with the C tests: `make test-golden`).
+fn golden(name: &str) -> String {
+    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/golden.txt")).unwrap();
+    text.lines().find_map(|l| l.strip_prefix(name).and_then(|r| r.strip_prefix(' ')).map(|v| v.trim().to_string()))
+        .unwrap_or_else(|| panic!("{} not in tests/golden.txt", name))
+}
+
 fn fnv(x: &[f32]) -> u64 {
     let mut h: u64 = 1469598103934665603;
     for v in x { for b in v.to_ne_bytes() { h ^= b as u64; h = h.wrapping_mul(1099511628211); } }
@@ -37,7 +44,7 @@ fn mono_line() {
     let mut inst = Instrument::new(SR as f32);
     let ev = [Ev::On(0.0, 28, 110), Ev::On(0.25, 31, 100), Ev::Off(0.5, 31), Ev::Off(0.75, 28), Ev::On(0.9, 33, 90), Ev::Off(1.2, 33)];
     let (l, _) = run(&mut inst, &ev, 1.6);
-    assert_eq!(format!("{:016x}", fnv(&l)), "d80ee4aa0185ad2c");
+    assert_eq!(format!("{:016x}", fnv(&l)), golden("instrument/render/mono_line"));
 }
 
 #[test]
@@ -47,6 +54,6 @@ fn slap_octave() {
     inst.p.set_key("exciter", EXC_SLAP as f32);
     let ev = [Ev::On(0.0, 28, 120), Ev::On(0.0, 40, 100), Ev::Off(0.5, 28), Ev::Off(0.5, 40)];
     let (l, _) = run(&mut inst, &ev, 1.0);
-    assert_eq!(format!("{:016x}", fnv(&l)), "2bdea0cd1e7f5021");
+    assert_eq!(format!("{:016x}", fnv(&l)), golden("instrument/render/slap_octave"));
     assert!(l.iter().all(|v| v.is_finite() && v.abs() <= 1.0));
 }

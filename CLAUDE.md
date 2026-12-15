@@ -19,6 +19,8 @@ link it as a static library through its C ABI.
 - The model runs at the host's sample rate: anything expressed in samples must scale with it
   (see `k48` in `string.rs`), and new checks in `tests/test_string.c` should run at
   44.1, 48 and 96 kHz.
+- `make bench` gauges DSP speed (x real time, % of a core, worst block vs its deadline). Run it
+  before and after anything that could cost CPU, and quote both in the commit.
 - Audio thread: no allocation, no locks, no I/O. In the plugin, only the audio thread writes
   the parameters (`gb_inst_params`); the main thread goes through the atomics in `gb_clap.c`.
 - Don't name commercial products in code, comments, commits or PRs.
