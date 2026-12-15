@@ -182,7 +182,7 @@ impl Pol {
         let mut age = age;
         if age < 0.0 { age = 0.0; }
         if age > (self.ni - 2) as f32 { age = (self.ni - 2) as f32; }
-        let a0 = age as i32;
+        let a0 = trunc_index(age);
         let fr = age - a0 as f32;
         let v0 = self.line[((w - 1 - a0) & LINE_MASK) as usize];
         let v1 = self.line[((w - 2 - a0) & LINE_MASK) as usize];
@@ -193,7 +193,7 @@ impl Pol {
         let mut age = age;
         if age < 0.0 { age = 0.0; }
         if age > (self.ni - 2) as f32 { age = (self.ni - 2) as f32; }
-        let a0 = age as i32;
+        let a0 = trunc_index(age);
         let fr = age - a0 as f32;
         self.line[((w - 1 - a0) & LINE_MASK) as usize] += v * (1.0 - fr);
         self.line[((w - 2 - a0) & LINE_MASK) as usize] += v * fr;
@@ -243,7 +243,7 @@ impl Pol {
     #[inline]
     fn bridge(&mut self, w: i32) -> f32 {
         let dd = self.d_cur;
-        let n = dd as i32;
+        let n = trunc_index(dd); // d_cur is clamped to [2, LINE_LEN - 8]
         let f = dd - n as f32;
         let xm1 = self.line[((w - (n - 1)) & LINE_MASK) as usize];
         let x0 = self.line[((w - n) & LINE_MASK) as usize];
@@ -264,6 +264,77 @@ impl Pol {
         y = self.loss_g * (1.0 - self.loss_a) * y + self.loss_a * self.loss_y1 + if (w & 1) != 0 { 1e-18 } else { -1e-18 };
         self.loss_y1 = y;
         y
+    }
+}
+
+// --- Both polarizations at once ---
+// The pickups read both polarizations at the same positions every sample. The position math
+// (clamping, splitting an age into a sample index and a fraction) is the expensive part of a
+// read and is the same for both, so it is done once. The arithmetic per polarization is exactly
+// that of Pol::read / disp / aperture / coils, so the results are bit-identical.
+
+/// Displacement at the points `xs` along the string, on the first `n` polarizations, added up
+/// with `weights`: one pickup's whole reading. The ages of all the reads are worked out
+/// together (the compiler vectorizes it), then the line samples fetched; the arithmetic per
+/// read and per point is exactly Pol::read and Pol::disp, so results are bit-identical.
+#[inline(always)]
+fn weighted_disp<const N: usize>(pol: &[Pol; 2], n: usize, w: i32, half: f32, xs: &[f32; N], weights: &[f32; N]) -> [f32; 2] {
+    let mut out = [0.0f32; 2];
+    for p in 0..n {
+        let pp = &pol[p];
+        let top = (pp.ni - 2) as f32;
+        let mut a0 = [[0i32; N]; 2];
+        let mut fr = [[0.0f32; N]; 2];
+        for side in 0..2 {
+            for i in 0..N {
+                let age = half * if side == 0 { 1.0 + xs[i] } else { 1.0 - xs[i] };
+                let age = if age < 0.0 { 0.0 } else { age };
+                let age = if age > top { top } else { age };
+                let a = trunc_index(age);
+                a0[side][i] = a;
+                fr[side][i] = age - a as f32;
+            }
+        }
+        let mut acc = 0.0f32;
+        for i in 0..N {
+            let mut d = [0.0f32; 2];
+            for side in 0..2 {
+                let a = a0[side][i];
+                let v0 = pp.line[((w - 1 - a) & LINE_MASK) as usize];
+                let v1 = pp.line[((w - 2 - a) & LINE_MASK) as usize];
+                d[side] = v0 + fr[side][i] * (v1 - v0);
+            }
+            let disp = d[0] - d[1];
+            acc = if i == 0 { weights[0] * disp } else { acc + weights[i] * disp };
+        }
+        out[p] = acc;
+    }
+    out
+}
+#[inline(always)]
+fn disp2(pol: &[Pol; 2], n: usize, w: i32, half: f32, x: f32) -> [f32; 2] {
+    let mut o = [0.0f32; 2];
+    for p in 0..n { o[p] = pol[p].disp(w, half, x); }
+    o
+}
+/// Pol::coils on the first `n` polarizations.
+#[inline(always)]
+fn coils2(pol: &[Pol; 2], n: usize, w: i32, half: f32, x: f32, kind: i32, d: f32) -> [f32; 2] {
+    let ap = 0.02f32;
+    match kind {
+        PICKUP_HUMBUCKER => {
+            // 0.5 * HB_LEVEL * (aperture(x - d) + aperture(x + d)), each aperture 0.25/0.5/0.25.
+            let (xa, xb) = (fmaxf(x - d, 0.005), x + d);
+            let a = weighted_disp(pol, n, w, half, &[xa - ap, xa, xa + ap], &[0.25, 0.5, 0.25]);
+            let b = weighted_disp(pol, n, w, half, &[xb - ap, xb, xb + ap], &[0.25, 0.5, 0.25]);
+            [0.5 * HB_LEVEL * (a[0] + b[0]), 0.5 * HB_LEVEL * (a[1] + b[1])]
+        }
+        PICKUP_SPLIT => {
+            let xc = clampf(x + d, 0.005, 0.5);
+            let a = weighted_disp(pol, n, w, half, &[xc - ap, xc, xc + ap], &[0.25, 0.5, 0.25]);
+            [HB_LEVEL * a[0], HB_LEVEL * a[1]]
+        }
+        _ => weighted_disp(pol, n, w, half, &[x - ap, x, x + ap], &[0.25, 0.5, 0.25]),
     }
 }
 
@@ -354,6 +425,23 @@ impl State {
 pub struct GbString {
     s: State,
     scratch: [f32; LINE_LEN], // note-on pluck shape, legato resampling
+}
+
+/// float -> int for a value already known to be finite and in range (clamped just before):
+/// `as i32` would add saturation and NaN checks, which cost more than the read it indexes.
+#[inline(always)]
+fn trunc_index(v: f32) -> i32 {
+    debug_assert!(v.is_finite() && v >= 0.0 && v < LINE_LEN as f32);
+    // SAFETY: every caller clamps v to [0, LINE_LEN) first (and it is never NaN: positions and
+    // delays are built from finite parameters, which the parameter table enforces).
+    unsafe { v.to_int_unchecked::<i32>() }
+}
+
+/// A pitch from outside (host, MIDI, the C interface) that isn't a finite positive number is
+/// replaced: positions along the string are computed from it, and must never be NaN.
+#[inline(always)]
+fn sane_hz(hz: f32, fallback: f32) -> f32 {
+    if hz.is_finite() && hz > 0.0 { hz } else if fallback.is_finite() && fallback > 0.0 { fallback } else { 440.0 }
 }
 
 #[inline] fn clampf(v: f32, lo: f32, hi: f32) -> f32 { if v < lo { lo } else if v > hi { hi } else { v } }
@@ -721,6 +809,9 @@ impl GbString {
     /// Plucks/strikes the string for a new note at `hz`, `velocity` 1-127, fretted so the
     /// vibrating length is `len_frac` of the open string, on a string of thickness `gauge` (0..1).
     pub fn note_on(&mut self, sp: &StringParams, hz: f32, velocity: i32, len_frac: f32, gauge: f32) {
+        let hz = sane_hz(hz, 440.0);
+        let len_frac = if len_frac.is_finite() { len_frac.clamp(1e-4, 1.0) } else { 1.0 };
+        let gauge = if gauge.is_finite() { gauge } else { 0.5 };
         let fresh = self.is_silent();
         if fresh { self.clear(); }
         let s = &mut self.s;
@@ -738,6 +829,8 @@ impl GbString {
     /// The same string moves to a new fret while sounding: `event` 1 = hammer-on, 2 = pull-off,
     /// 0 = just change pitch (a slide's glide is the caller's business).
     pub fn legato(&mut self, sp: &StringParams, hz: f32, velocity: i32, len_frac: f32, event: i32) {
+        let hz = sane_hz(hz, self.s.f0);
+        let len_frac = if len_frac.is_finite() { len_frac.clamp(1e-4, 1.0) } else { self.s.len_frac };
         if self.is_silent() { let g = self.s.gauge; self.note_on(sp, hz, velocity, len_frac, g); return; }
         self.s.len_frac = len_frac;
         self.s.rel_mix = 0.0; self.s.choked = false; self.s.silence = 0.0;
@@ -799,9 +892,18 @@ impl GbString {
             let wk = if k != 0 { mix } else { 1.0 - mix };
             if wk <= 0.0 { continue; }
             let magnetic = self.s.pk_on[k];
+            let kind = Self::pickup_kind(sp, k);
+            let (w, half) = (self.s.w, self.s.half_len);
+            let mut rd = if kind == PICKUP_DISPLACEMENT {
+                disp2(&self.s.pol, npol, w, half, xps[k])
+            } else {
+                coils2(&self.s.pol, npol, w, half, xps[k], kind, self.coil_offset(kind))
+            };
+            // The field's pull is across the pole pieces: the first polarization, toward them.
+            if kind != PICKUP_DISPLACEMENT { rd[0] = Self::field(sp, rd[0]); }
             let mut y = [0.0f32; 2];
             for p in 0..npol {
-                let r = self.pickup_read(sp, k, p, xps[k]);
+                let r = rd[p];
                 y[p] = if magnetic {
                     let v = 0.38 * (r - self.s.pk_prev[k][p]) * vnorm;
                     self.s.pk_prev[k][p] = r;
@@ -832,6 +934,7 @@ impl GbString {
     /// `mute_ext` 0..1 adds to the Mute control live. Returns (mono, left, right).
     pub fn process(&mut self, sp: &StringParams, hz: f32, released: bool, mute_ext: f32) -> (f32, f32, f32) {
         if self.is_silent() { return (0.0, 0.0, 0.0); }
+        let hz = sane_hz(hz, self.s.f0);
         {
             let s = &mut self.s;
             s.rel_mix += ((if released { 1.0 } else { 0.0 }) - s.rel_mix) * 0.002 * s.k48;

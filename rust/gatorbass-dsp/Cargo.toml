@@ -13,3 +13,7 @@ crate-type = ["rlib", "staticlib"]
 
 [profile.release]
 panic = "abort"
+
+[profile.profiling]
+inherits = "release"
+debug = true
