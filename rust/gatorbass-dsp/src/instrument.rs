@@ -73,6 +73,8 @@ pub struct Instrument {
     held_vel: [i32; MAX_HELD],
     nheld: usize,
     pub mono_string: i32,
+    /// The string the caller asked for the note being placed (0 = lowest; -1: none).
+    pub forced_string: i32,
     pub bend: f32,
     pub cc: [f32; 128],
     pub pressure: f32,
@@ -150,6 +152,7 @@ impl Instrument {
         inst.set_sample_rate(sample_rate);
         inst.gain = HEADROOM;
         inst.release_vel = 64;
+        inst.forced_string = -1;
         for s in inst.s.iter_mut() { s.feel = Feel::NONE; }
         inst
     }
@@ -194,8 +197,10 @@ impl Instrument {
     pub fn place(&self, note: i32) -> (usize, i32) {
         let n = COUNT[self.set_of()] as usize;
         let mut str: i32 = -1;
+        let forced = self.forced_string;
+        if forced >= 0 && (forced as usize) < n && self.reaches(forced as usize, note) { str = forced; }
         let pick = lr(self.p.string_pick);
-        if pick >= 1 && pick as usize <= n && self.reaches(pick as usize - 1, note) { str = pick - 1; }
+        if str < 0 && pick >= 1 && pick as usize <= n && self.reaches(pick as usize - 1, note) { str = pick - 1; }
         let mut pass = 0;
         while pass < 2 && str < 0 {
             let mut best_fret = 1000;
@@ -388,6 +393,15 @@ impl Instrument {
                 if st == 0xE0 { self.s[str].bend = v.max(-1.0); } else { self.s[str].pressure = v; }
             } else if st == 0xE0 { self.pitch_bend(v); } else { self.pressure = v; }
         }
+    }
+
+    /// Note on (Omni), on a string the caller chose (0 = lowest), as a
+    /// score's tablature does. A string that is not there, or that can't
+    /// reach the note, leaves the choice to the instrument, as `note_on`.
+    pub fn note_on_string(&mut self, note: i32, velocity: i32, string: i32) {
+        self.forced_string = string;
+        self.note_on(note, velocity);
+        self.forced_string = -1;
     }
 
     /// Note on (Omni).

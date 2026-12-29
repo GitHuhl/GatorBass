@@ -127,3 +127,20 @@ fn release_velocity() {
         assert_eq!(after(0).to_bits(), plain.to_bits(), "0 (not sent) must equal 64");
     }
 }
+
+#[test]
+fn a_caller_can_choose_the_string() {
+    let mut inst = gatorbass_dsp::instrument::Instrument::new(48000.0);
+    inst.p.set_key("ks_on", 0.0);
+    inst.p.set_key("play_mode", 0.0);
+    // A1 (33) on its own goes to the open A string (1); asked, on the E string at the 5th fret.
+    inst.note_on(33, 100);
+    assert_eq!(inst.s[1].note, 33);
+    inst.note_off(33);
+    inst.note_on_string(33, 100, 0);
+    assert!(inst.s[0].note == 33 && inst.s[0].key_down);
+    assert_eq!(inst.forced_string, -1, "only for that note");
+    // E1 (28) can't be played on the G string: the instrument's own choice.
+    inst.note_on_string(28, 100, 3);
+    assert!(inst.s[3].note != 28 && inst.s.iter().any(|s| s.note == 28 && s.key_down));
+}
