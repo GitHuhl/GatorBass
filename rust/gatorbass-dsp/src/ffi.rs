@@ -176,6 +176,9 @@ pub unsafe extern "C" fn gb_inst_note_on_ch(inst: *mut Instrument, ch: c_int, no
 pub unsafe extern "C" fn gb_inst_note_off_ch(inst: *mut Instrument, ch: c_int, note: c_int) { (*inst).note_off_ch(ch, note); }
 #[no_mangle]
 pub unsafe extern "C" fn gb_inst_note_on(inst: *mut Instrument, note: c_int, vel: c_int) { (*inst).note_on(note, vel); }
+/// Note on, on string `string` (0 = lowest; out of range or unreachable: the instrument's choice).
+#[no_mangle]
+pub unsafe extern "C" fn gb_inst_note_on_string(inst: *mut Instrument, note: c_int, vel: c_int, string: c_int) { (*inst).note_on_string(note, vel, string); }
 #[no_mangle]
 pub unsafe extern "C" fn gb_inst_note_off(inst: *mut Instrument, note: c_int) { (*inst).note_off(note); }
 #[no_mangle]

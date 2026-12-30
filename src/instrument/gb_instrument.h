@@ -31,6 +31,8 @@ void gb_inst_set_sample_rate(GbInstrument *inst, float sample_rate);
 void gb_inst_midi(GbInstrument *inst, unsigned char status, unsigned char d1, unsigned char d2);
 // Note on/off on MIDI channel `channel` (0-15), or -1 for "any" (Omni behaviour).
 void gb_inst_note_on_ch(GbInstrument *inst, int channel, int note, int velocity);
+/* Note on, on a chosen string (0 = lowest); one that is missing or can't reach the note: the instrument's choice. */
+void gb_inst_note_on_string(GbInstrument *inst, int note, int velocity, int string);
 void gb_inst_note_off_ch(GbInstrument *inst, int channel, int note);
 
 // Omni shorthands (channel -1).
